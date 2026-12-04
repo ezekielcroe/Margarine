@@ -84,13 +84,11 @@ All on branch `deslopify/2026-12-04`, one commit each. `main` is untouched. Afte
 
 ## Questions for you
 
-1. **The sample folder can't really be removed.** Swiping to remove "Welcome to Margarine" works, but it comes back the next time the Library appears (`ensureSampleFolder`).
-   - Is that intended?
-   - If not, I'd remember that it was removed, and add a "Show the welcome tour" button in Settings to bring it back.
-2. **The `Margarine_logo` image set isn't used anywhere in the code.** Its 1× and 2× files are byte-for-byte identical.
-   - Keep it for later use (the app icon is separate), or remove it?
-   - I left it alone because it's your asset.
-3. **A document renamed or deleted outside the app while it's open.** After the folder refreshes, the arrows quietly stop working, because the current file is no longer in the list. Should the reader say "This file was moved or deleted" and offer to open the next one?
+All three are answered.
+
+1. **The sample folder can't really be removed.** Decision: it should be removable. **Done** (`f4664a3`): removing it now sticks, and Settings > Show Welcome Tour brings it back.
+2. **The unused `Margarine_logo` image set.** It's now the source for the launch screen's logo (`a5c67c6`). The set itself is still unused by the app, and its 1× and 2× files are still identical.
+3. **A document moved or deleted while open.** Decision: yes, say so. **Done** (`f4664a3`): the reader says it was moved or deleted and offers the next document still there, or the Files list.
 
 ## Tests added
 
@@ -129,12 +127,20 @@ A `knownBug(…)` helper in `main.swift` records wrong behaviour without failing
 
 ## UX/UI recommendations
 
-The UX audit from the previous round already covered the reader screens (hit targets, Reduce Motion, error copy, empty states). These are the remaining items found in this pass, most impactful first. All are open for discussion.
+Agreed with you, and all done except VoiceOver (deferred by you). Commits `a5c67c6` and `f4664a3`.
 
-| # | Issue and where | Effect on the reader | Suggestion | Effort |
-|---|---|---|---|---|
-| 1 | The flavour chip in the bottom bar always shows, e.g. "GFM" | "GFM" is jargon to most readers, and it takes space on the cover screen for something usually unremarkable | Show the chip only when something is notable: a non-default flavour, fixes applied, or your own override. Otherwise move it into Contents → Document info | Small |
-| 2 | Library subtitle "Continue: 02 Tables, code and maths" | Shows the file name, with its ordering prefix, rather than the document's title | Use the document's title (front matter or first heading), as the toolbar already does | Small |
-| 3 | No message when the open file disappears (question 3) | The arrows silently stop working | "This file was moved or deleted" with Open next | Small |
-| 4 | No hardware-keyboard page turning | On a Duo with a keyboard, or in Stage Manager, ←/→ and Space don't turn pages | Key commands for next and previous page, and next and previous document | Small |
-| 5 | VoiceOver reading in paged mode is untested | Swiping between pages with VoiceOver may not follow the reader's paging | Test with VoiceOver on the Duo; add an accessibility "scroll" action that turns the page if needed | Medium |
+| # | Change | Status |
+|---|---|---|
+| 1 | Flavour chip moved from the bottom bar into the Aa sheet (This document > Markdown flavour) | Done |
+| 2 | Library "Continue:" shows the document's title | Done |
+| 3 | Message when the open file is moved or deleted | Done |
+| 4 | Arrow keys, Space / Shift-Space and Page Up/Down turn pages | Done. In the simulator the first key after a fresh launch is lost; check on the device with a keyboard |
+| 5 | VoiceOver paging | Deferred |
+| 6 | Splash screen with logo and name instead of a blank (black) launch screen | Done (your request) |
+| 7 | Removable welcome tour, Show Welcome Tour in Settings, empty Library state | Done (your request) |
+
+**Why opening a folder felt slow** (measured in the simulator with temporary timing logs, since removed):
+- Rendering itself was fast: about 50 ms to parse and lay out a document, 30 ms for the page's scripts.
+- Most of the wait (about 0.3–0.45 s on every folder open) was iOS starting a new web page process and loading the reader page.
+
+The fix keeps one reader page loaded ahead of time while the Library is showing. Tap to text went from about 0.5 s to 0.1 s. A device may differ from the simulator; the same delay applies there, so the gain should carry over.
