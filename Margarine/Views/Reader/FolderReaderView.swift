@@ -350,7 +350,7 @@ struct FolderReaderView: View {
             } onRename: { annotation, label in
                 annotation.note = label
                 annotation.modifiedAt = .now
-                try? context.save()
+                save()
                 reloadAnnotations()
             } onDelete: { annotation in
                 delete(annotation)
@@ -418,7 +418,7 @@ struct FolderReaderView: View {
                     let trimmed = annotation.note.trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmed != annotation.note { annotation.note = trimmed }
                     annotation.modifiedAt = .now
-                    try? context.save()
+                    save()
                     reloadAnnotations()
                 } onDelete: {
                     self.sheet = nil
@@ -531,7 +531,7 @@ struct FolderReaderView: View {
             for id in visible {
                 if let bookmark = annotation(with: id) { context.delete(bookmark) }
             }
-            try? context.save()
+            save()
             reloadAnnotations()
             showToast("Bookmark removed")
             return
@@ -543,7 +543,7 @@ struct FolderReaderView: View {
         let bookmark = Annotation(folderID: folder.id, path: path, color: HighlightColor.yellow.rawValue, anchor: anchor)
         bookmark.kind = "bookmark"
         context.insert(bookmark)
-        try? context.save()
+        save()
         reloadAnnotations()
         showToast("Page bookmarked")
     }
@@ -619,7 +619,7 @@ struct FolderReaderView: View {
                 annotations: annotations.map(\.dto),
                 next: session.next(after: path).map { .init(title: session.title(for: $0)) }
             ))
-            try? context.save()
+            save()
         } catch {
             showToast("Couldn’t open “\(session.title(for: path))”. Make sure it’s downloaded, then try again.")
         }
@@ -708,7 +708,7 @@ struct FolderReaderView: View {
         guard let path = session.currentPath, let anchor = await reader.captureSelection() else { return }
         let annotation = Annotation(folderID: folder.id, path: path, color: color.rawValue, anchor: anchor)
         context.insert(annotation)
-        try? context.save()
+        save()
         reloadAnnotations()
         reader.call("clearSelection")
         if editNote { sheet = .editAnnotation(annotation.id, focusNote: true) }
@@ -716,7 +716,7 @@ struct FolderReaderView: View {
 
     private func delete(_ annotation: Annotation) {
         context.delete(annotation)
-        try? context.save()
+        save()
         reloadAnnotations()
     }
 
@@ -742,7 +742,7 @@ struct FolderReaderView: View {
         state.flavourOverride = document == "auto" ? nil : document
         state.repairsEnabled = repairs
         folder.flavourOverride = folderChoice == "auto" ? nil : folderChoice
-        try? context.save()
+        save()
         Task { await open(path, position: reader.lastPosition) }
     }
 
@@ -771,6 +771,17 @@ struct FolderReaderView: View {
             sortBy: [SortDescriptor(\.line), SortDescriptor(\.createdAt)]
         )
         return (try? context.fetch(descriptor)) ?? []
+    }
+
+    /// Saves the store. If that fails the reader is told: the change stays pending and SwiftData
+    /// tries again with the next save, but nobody should believe a highlight is safe when it isn't.
+    private func save() {
+        do {
+            try context.save()
+        } catch {
+            print("[store] save failed: \(error)")
+            showToast("Couldn’t save your latest change. Margarine will try again with the next one.")
+        }
     }
 
     private func showToast(_ message: String) {
