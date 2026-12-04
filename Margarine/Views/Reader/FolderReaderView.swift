@@ -745,6 +745,9 @@ struct FolderReaderView: View {
     private func applyFlavour(document: String, folder folderChoice: String, repairs: Bool) {
         guard let path = session.currentPath else { return }
         let state = documentState(for: path)
+        let unchanged = (state.flavourOverride ?? "auto") == document && (folder.flavourOverride ?? "auto") == folderChoice
+            && state.repairsEnabled == repairs
+        guard !unchanged else { return } // Done without changes: no need to redraw the page
         state.flavourOverride = document == "auto" ? nil : document
         state.repairsEnabled = repairs
         folder.flavourOverride = folderChoice == "auto" ? nil : folderChoice
