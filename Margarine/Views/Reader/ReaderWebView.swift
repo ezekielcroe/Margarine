@@ -10,15 +10,35 @@ struct ReaderWebView: UIViewRepresentable {
     var immersive: Bool = false
 
     func makeUIView(context: Context) -> MargarineWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.setURLSchemeHandler(controller.schemeHandler, forURLScheme: "margarine")
-        configuration.userContentController.add(WeakMessageProxy(controller), name: "margarine")
-        configuration.dataDetectorTypes = []
-
-        let webView = MargarineWebView(frame: .zero, configuration: configuration)
+        // The main reader takes the page loaded ahead of time, if there is one (see ReaderPagePool).
+        if immersive, let spare = ReaderPagePool.shared.take() {
+            controller.schemeHandler = spare.schemeHandler
+            spare.webView.controller = controller
+            spare.webView.navigationDelegate = controller
+            apply(to: spare.webView)
+            controller.attach(spare.webView)
+            spare.messages.connect(controller) // delivers the page's "ready" if it has already loaded
+            return spare.webView
+        }
+        let messages = WeakMessageProxy()
+        let webView = Self.makeWebView(schemeHandler: controller.schemeHandler, messages: messages)
         webView.controller = controller
         webView.immersive = immersive
         webView.navigationDelegate = controller
+        apply(to: webView)
+        controller.attach(webView)
+        messages.connect(controller)
+        webView.load(URLRequest(url: ReaderSchemeHandler.readerURL))
+        return webView
+    }
+
+    static func makeWebView(schemeHandler: ReaderSchemeHandler, messages: WeakMessageProxy) -> MargarineWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(schemeHandler, forURLScheme: "margarine")
+        configuration.userContentController.add(messages, name: "margarine")
+        configuration.dataDetectorTypes = []
+
+        let webView = MargarineWebView(frame: .zero, configuration: configuration)
         webView.isOpaque = false
         webView.allowsLinkPreview = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
@@ -26,9 +46,6 @@ struct ReaderWebView: UIViewRepresentable {
         #if DEBUG
         webView.isInspectable = true
         #endif
-        apply(to: webView)
-        controller.attach(webView)
-        webView.load(URLRequest(url: ReaderSchemeHandler.readerURL))
         return webView
     }
 
@@ -155,5 +172,59 @@ final class MargarineWebView: WKWebView {
         } else {
             builder.insertChild(menu, atStartOfMenu: .root)
         }
+    }
+}
+
+/// Opening a folder used to wait about half a second while iOS started a new web page process and
+/// loaded the reader page into it. One reader page is loaded ahead of time instead, while the Library
+/// is showing, and handed to the next reader that opens.
+final class ReaderPagePool: NSObject, WKNavigationDelegate {
+    static let shared = ReaderPagePool()
+
+    struct Spare {
+        let webView: MargarineWebView
+        let schemeHandler: ReaderSchemeHandler
+        let messages: WeakMessageProxy
+    }
+
+    private var spare: Spare?
+
+    override init() {
+        super.init()
+        // A waiting page is a convenience: give its memory back as soon as iOS asks.
+        NotificationCenter.default.addObserver(self, selector: #selector(dropSpare),
+                                               name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+    }
+
+    @objc private func dropSpare() { spare = nil }
+
+    /// Loads a page if none is waiting. Cheap to call again.
+    func prepare() {
+        guard spare == nil else { return }
+        let schemeHandler = ReaderSchemeHandler()
+        let messages = WeakMessageProxy()
+        let webView = ReaderWebView.makeWebView(schemeHandler: schemeHandler, messages: messages)
+        webView.immersive = true
+        webView.navigationDelegate = self
+        webView.load(URLRequest(url: ReaderSchemeHandler.readerURL))
+        spare = Spare(webView: webView, schemeHandler: schemeHandler, messages: messages)
+    }
+
+    func take() -> Spare? {
+        defer { spare = nil }
+        return spare
+    }
+
+    /// Prepares the next page shortly after `delay`, once whatever is on screen has settled.
+    func prepare(after delay: Duration) {
+        Task {
+            try? await Task.sleep(for: delay)
+            prepare()
+        }
+    }
+
+    // iOS may end a waiting page's process to free memory: drop it, and load one when next needed.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if spare?.webView === webView { spare = nil }
     }
 }

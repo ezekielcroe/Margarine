@@ -28,6 +28,18 @@ import Foundation
     check(FolderScanner.title(forFileName: "a 2.md") == "a 2" && FolderScanner.title(forFileName: "x.markdown") == "x", "file titles")
     check(FolderScanner.title(forFileName: "photo.png") == "photo.png", "non-Markdown names are kept whole")
 
+    // What to open when the open document has gone
+    let order = ["a.md", "b.md", "c.md", "d.md"]
+    check(FolderScanner.replacement(for: "b.md", previousOrder: order, remaining: ["a.md", "c.md", "d.md"]) == "c.md",
+          "the next document is offered")
+    check(FolderScanner.replacement(for: "b.md", previousOrder: order, remaining: ["a.md", "d.md"]) == "d.md",
+          "documents that went too are skipped")
+    check(FolderScanner.replacement(for: "d.md", previousOrder: order, remaining: ["a.md", "b.md"]) == "b.md",
+          "the last document falls back to the nearest one before it")
+    check(FolderScanner.replacement(for: "b.md", previousOrder: order, remaining: ["b2.md"]) == "b2.md",
+          "a renamed-only folder offers what is there")
+    check(FolderScanner.replacement(for: "b.md", previousOrder: order, remaining: []) == nil, "an empty folder offers nothing")
+
     // Decoding
     func read(_ bytes: [UInt8]) -> String {
         let url = root.appending(path: "enc-\(UUID().uuidString).md")

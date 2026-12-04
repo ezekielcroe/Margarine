@@ -13,6 +13,8 @@ struct LibraryView: View {
     @State private var pendingRemoval: LibraryFolder?
     @State private var failure: Failure?
     @State private var showSettings = false
+    /// Set when the reader removes the welcome tour, so it stays removed until they ask for it again.
+    @AppStorage("welcomeTourRemoved") private var tourRemoved = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -27,7 +29,21 @@ struct LibraryView: View {
                             }
                     }
                 } footer: {
-                    Text("Margarine reads your Markdown files where they are and never changes them.")
+                    if !folders.isEmpty {
+                        Text("Margarine reads your Markdown files where they are and never changes them.")
+                    }
+                }
+            }
+            .overlay {
+                if folders.isEmpty {
+                    ContentUnavailableView {
+                        Label("No folders yet", systemImage: "books.vertical")
+                    } description: {
+                        Text("Add a folder of Markdown files from Files. Margarine reads them where they are and never changes them.")
+                    } actions: {
+                        Button("Add Folder", systemImage: "folder.badge.plus") { importing = true }
+                            .buttonStyle(.borderedProminent)
+                    }
                 }
             }
             .navigationTitle("Margarine")
@@ -43,7 +59,7 @@ struct LibraryView: View {
                 }
             }
             .sheet(isPresented: $showSettings) {
-                SettingsView().preferredColorScheme(store.effectiveScheme)
+                SettingsView(onShowTour: showTour).preferredColorScheme(store.effectiveScheme)
             }
             .navigationDestination(for: LibraryFolder.self) { folder in
                 FolderReaderView(folder: folder)
@@ -60,10 +76,19 @@ struct LibraryView: View {
                 titleVisibility: .visible,
                 presenting: pendingRemoval
             ) { folder in
-                Button("Remove, Keep Highlights") { remove(folder, deleteAnnotations: false) }
-                Button("Remove and Delete Highlights", role: .destructive) { remove(folder, deleteAnnotations: true) }
-            } message: { _ in
-                Text("The folder and its files aren’t touched. Kept highlights come back if you add the folder again.")
+                if folder.isSample {
+                    // Its highlights belong to this copy of the tour; a new one starts fresh.
+                    Button("Remove Welcome Tour", role: .destructive) { remove(folder, deleteAnnotations: true) }
+                } else {
+                    Button("Remove, Keep Highlights") { remove(folder, deleteAnnotations: false) }
+                    Button("Remove and Delete Highlights", role: .destructive) { remove(folder, deleteAnnotations: true) }
+                }
+            } message: { folder in
+                if folder.isSample {
+                    Text("Any highlights you made in the tour are deleted with it. You can bring the tour back any time from Settings.")
+                } else {
+                    Text("The folder and its files aren’t touched. Kept highlights come back if you add the folder again.")
+                }
             }
             .alert(failure?.title ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } }),
                    presenting: failure) { _ in
@@ -72,13 +97,36 @@ struct LibraryView: View {
                 Text(failure.message)
             }
         }
-        .task { ensureSampleFolder() }
+        .task {
+            if !tourRemoved { _ = sampleFolder() }
+            // Load a reader page ahead of time, once the Library is on screen, so the first folder opens quickly.
+            ReaderPagePool.shared.prepare(after: .milliseconds(400))
+        }
     }
 
-    private func ensureSampleFolder() {
-        guard !folders.contains(where: \.isSample) else { return }
-        context.insert(LibraryFolder(name: FolderAccess.sampleFolderName, bookmark: nil, isSample: true))
-        try? context.save()
+    /// The welcome tour's folder, added to the Library if it isn't there.
+    private func sampleFolder() -> LibraryFolder? {
+        if let existing = folders.first(where: \.isSample) { return existing }
+        let folder = LibraryFolder(name: FolderAccess.sampleFolderName, bookmark: nil, isSample: true)
+        context.insert(folder)
+        do {
+            try context.save()
+            return folder
+        } catch {
+            context.rollback()
+            return nil
+        }
+    }
+
+    /// From Settings: brings the tour back if it was removed, and opens it.
+    private func showTour() {
+        tourRemoved = false
+        showSettings = false
+        guard let folder = sampleFolder() else {
+            failure = Failure(title: "Couldn’t add the welcome tour", message: "Margarine couldn’t save it to your Library. Try again.")
+            return
+        }
+        path = [folder]
     }
 
     private func addFolder(_ url: URL) {
@@ -117,8 +165,10 @@ struct LibraryView: View {
                 try context.delete(model: Annotation.self, where: #Predicate { $0.folderID == id })
                 try context.delete(model: DocumentState.self, where: #Predicate { $0.folderID == id })
             }
+            let wasSample = folder.isSample
             context.delete(folder)
             try context.save()
+            if wasSample { tourRemoved = true }
         } catch {
             // All or nothing: never leave a folder half removed, with some of its highlights gone.
             context.rollback()
@@ -154,7 +204,7 @@ private struct FolderRow: View {
 
     private var subtitle: String {
         if let last = folder.lastDocumentPath {
-            return "Continue: " + FolderScanner.title(forFileName: (last as NSString).lastPathComponent)
+            return "Continue: " + (folder.lastDocumentTitle ?? FolderScanner.title(forFileName: (last as NSString).lastPathComponent))
         }
         return folder.isSample ? "A short tour of Margarine" : "Not started"
     }

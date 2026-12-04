@@ -33,6 +33,16 @@ nonisolated enum FolderScanner {
         markdownExtensions.contains((name as NSString).pathExtension.lowercased())
     }
 
+    /// What to read when `path` has gone from the folder: the next document after it in the old
+    /// reading order that is still there, else the nearest one before it, else the first one left.
+    static func replacement(for path: String, previousOrder: [String], remaining: [String]) -> String? {
+        let present = Set(remaining)
+        guard let index = previousOrder.firstIndex(of: path) else { return remaining.first }
+        let after = previousOrder[(index + 1)...]
+        let before = previousOrder[..<index].reversed()
+        return after.first(where: present.contains) ?? before.first(where: present.contains) ?? remaining.first
+    }
+
     static func title(forFileName name: String) -> String {
         isMarkdown(name) ? (name as NSString).deletingPathExtension : name
     }

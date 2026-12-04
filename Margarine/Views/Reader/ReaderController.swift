@@ -144,7 +144,7 @@ final class ReaderController: NSObject {
     var findHasMore = false
 
     @ObservationIgnored var onEvent: ((ReaderEvent) -> Void)?
-    @ObservationIgnored let schemeHandler = ReaderSchemeHandler()
+    @ObservationIgnored var schemeHandler = ReaderSchemeHandler()
     @ObservationIgnored private weak var webView: WKWebView?
     @ObservationIgnored private var isReady = false
     @ObservationIgnored private var queue: [String] = []
@@ -200,7 +200,7 @@ final class ReaderController: NSObject {
 
     // MARK: Messages from the page
 
-    fileprivate func receive(_ body: Any) {
+    func receive(_ body: Any) {
         guard let dict = body as? [String: Any], let type = dict["type"] as? String else { return }
         switch type {
         case "ready":
@@ -290,16 +290,21 @@ extension ReaderController: WKNavigationDelegate {
     }
 }
 
-/// WKUserContentController retains its handlers; this keeps the controller from leaking.
+/// WKUserContentController retains its handlers; this keeps the controller from leaking. Messages that
+/// arrive before a controller is connected (a page loaded ahead of time) are held until it is.
 final class WeakMessageProxy: NSObject, WKScriptMessageHandler {
-    weak var controller: ReaderController?
+    private weak var controller: ReaderController?
+    private var held: [Any] = []
 
-    init(_ controller: ReaderController) {
+    func connect(_ controller: ReaderController) {
         self.controller = controller
+        let pending = held
+        held.removeAll()
+        pending.forEach(controller.receive)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        controller?.receive(message.body)
+        if let controller { controller.receive(message.body) } else { held.append(message.body) }
     }
 }
 

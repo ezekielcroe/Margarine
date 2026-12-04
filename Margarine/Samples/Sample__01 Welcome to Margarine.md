@@ -15,7 +15,7 @@ This folder is a short tour. Swipe or tap through it the way you would read anyt
 
 ## Getting around
 
-- **Next and previous.** The arrows at the bottom move between files in this folder, in order. In page mode, turning past the last page takes you to the next file.
+- **Next and previous.** The arrows at the bottom move between files in this folder, in order. In page mode, turning past the last page takes you to the next file. With a keyboard, the arrow keys and Space turn pages.
 - **Files.** The folder button at the top lists every file. Search it to jump straight to one.
 - **Contents.** The list button shows this document’s headings.
 - **Hide the controls.** Tap the middle of the page. Tap again to bring them back.
@@ -27,5 +27,7 @@ This folder is a short tour. Swipe or tap through it the way you would read anyt
 ## Your files stay yours
 
 Margarine only reads. Highlights and notes live inside the app, and you can export them as a separate file. Nothing is written back to your folder.
+
+When you’re done with this tour, swipe left on it in the Library to remove it. **Show Welcome Tour** in Settings brings it back.
 
 Next: [how to read in scroll or page mode](02%20Reading/01%20Scroll%20or%20pages.md).

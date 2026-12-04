@@ -6,6 +6,8 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(SettingsStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    /// Opens the welcome tour, adding it back to the Library if it was removed.
+    var onShowTour: () -> Void = {}
 
     var body: some View {
         @Bindable var store = store
@@ -39,6 +41,12 @@ struct SettingsView: View {
                     Text("Files list")
                 } footer: {
                     Text("Shows the title from each file’s front matter under its file name. Margarine reads the start of every downloaded file in the folder to find them.")
+                }
+
+                Section {
+                    Button("Show Welcome Tour", systemImage: "book.closed") { onShowTour() }
+                } footer: {
+                    Text("A short tour of reading, highlights and Markdown flavours. It’s added back to your Library if you removed it.")
                 }
 
                 Section {

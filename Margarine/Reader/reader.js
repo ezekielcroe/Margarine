@@ -648,6 +648,31 @@
     goToPage(S.page - 1, true);
   }
 
+  /** A page forward (dir > 0) or back, from a hardware keyboard. Scroll mode moves a screenful; past
+   *  either end of the document it goes on to the next or previous one, as turning a page does. */
+  function turnPage(dir) {
+    if (S.fragmentMode) return;
+    if (paged()) { if (dir > 0) nextPage(); else prevPage(); return; }
+    const max = document.documentElement.scrollHeight - window.innerHeight;
+    if (dir > 0 && window.scrollY >= max - 2) { post('edge', { dir: 'next' }); return; }
+    if (dir < 0 && window.scrollY <= 2) { post('edge', { dir: 'prev' }); return; }
+    const step = Math.max(80, window.innerHeight - readerTop() - insets().bottom - 48);
+    window.scrollBy({ top: dir * step, behavior: scrollBehavior() });
+  }
+
+  // With the page focused (after a tap), keys arrive here rather than at the app's own shortcuts.
+  document.addEventListener('keydown', (e) => {
+    if (S.fragmentMode || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+    const key = e.key;
+    let dir = 0;
+    if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'PageDown') dir = 1;
+    else if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'PageUp') dir = -1;
+    else if (key === ' ') dir = e.shiftKey ? -1 : 1;
+    if (!dir || (e.shiftKey && key !== ' ')) return; // Shift-arrows extend a selection
+    e.preventDefault();
+    turnPage(dir);
+  });
+
   let touch = null;
   pager.addEventListener('touchstart', (e) => {
     S.selectionWasActive = hasSelection();
@@ -1237,6 +1262,7 @@
     goToFragment,
     goToAnnotation,
     goToPosition: (p) => restorePosition(p),
+    turnPage,
     showFragment,
     position: () => JSON.stringify(S.position),
   };

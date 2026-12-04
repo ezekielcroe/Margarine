@@ -107,6 +107,10 @@ struct FormatPanel: View {
     /// Height of the short detent: the rows above the divider fit in it.
     static let compactHeight: CGFloat = 352
 
+    /// The document's Markdown flavour, e.g. "GFM · 1 fix"; nil before a document has rendered.
+    var flavour: String?
+    var onFlavour: () -> Void = {}
+
     @Environment(SettingsStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var brightness: Double = 0.5
@@ -179,6 +183,25 @@ struct FormatPanel: View {
                         .padding(.vertical, 2)
                 }
                 .listRowSeparator(.hidden)
+
+                if let flavour {
+                    Section {
+                        Button(action: onFlavour) {
+                            LabeledContent("Markdown flavour") {
+                                HStack(spacing: 6) {
+                                    Text(flavour)
+                                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .foregroundStyle(Color.primary)
+                    } header: {
+                        Text("This document")
+                    } footer: {
+                        Text("How Margarine reads this file’s Markdown, and any fixes it made.")
+                    }
+                }
 
                 ReadingLayoutRows()
             }

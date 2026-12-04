@@ -12,6 +12,8 @@ final class LibraryFolder {
     var addedAt: Date = Date()
     var lastOpenedAt: Date?
     var lastDocumentPath: String?
+    /// That document's title as the reader showed it (front matter or first heading), for the Library.
+    var lastDocumentTitle: String?
     /// Flavour override for every document in the folder (`nil` = detect automatically).
     var flavourOverride: String?
 

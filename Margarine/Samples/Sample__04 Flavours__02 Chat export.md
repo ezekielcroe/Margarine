@@ -1,6 +1,6 @@
 #Exported conversation
 
-This file looks like a conversation exported from an AI chat app, and it has the small mistakes those exports often contain. Margarine should read it as **Chat export** and list the fixes it made. Tap the label at the bottom to see them, or to turn fixes off and see the file exactly as written.
+This file looks like a conversation exported from an AI chat app, and it has the small mistakes those exports often contain. Margarine should read it as **Chat export** and list the fixes it made. Open **Aa**, then **Markdown flavour**, to see them, or to turn fixes off and see the file exactly as written.
 
 The first line of this file is missing the space after the #, so strictly it isn’t a heading. Margarine shows it as one anyway.
 

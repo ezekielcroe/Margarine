@@ -38,11 +38,11 @@ enum FolderAccess {
         return candidate
     }
 
-    static let sampleFolderName = "Welcome to Margarine"
+    nonisolated static let sampleFolderName = "Welcome to Margarine"
 
     /// Sample documents ship in the bundle as `Sample__<dir>__<file>.md` (the resource build
     /// flattens folders) and are unpacked into Application Support on each launch.
-    static func installSamples() throws -> URL {
+    nonisolated static func installSamples() throws -> URL {
         let fm = FileManager.default
         let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         let root = support.appending(path: "Samples", directoryHint: .isDirectory)
@@ -65,7 +65,7 @@ enum FolderAccess {
         return root
     }
 
-    private static func bundleFiles() -> [URL] {
+    nonisolated private static func bundleFiles() -> [URL] {
         guard let enumerator = FileManager.default.enumerator(at: Bundle.main.bundleURL, includingPropertiesForKeys: nil) else { return [] }
         return enumerator.compactMap { $0 as? URL }
     }

@@ -30,6 +30,14 @@ enum PanelTab: String, CaseIterable, Identifiable {
     }
 }
 
+/// The open document, after it was moved, renamed or deleted outside Margarine.
+struct MissingDocument: Equatable {
+    var path: String
+    var title: String
+    /// What to read instead: the next document in the old order that is still there.
+    var replacement: String?
+}
+
 /// Reads one Library folder like a book: its Markdown files are the chapters.
 struct FolderReaderView: View {
     let folder: LibraryFolder
@@ -58,6 +66,7 @@ struct FolderReaderView: View {
     @State private var findActive = false
     @State private var findQuery = ""
     @State private var showSpinner = false
+    @State private var missing: MissingDocument?
 
     init(folder: LibraryFolder) {
         self.folder = folder
@@ -118,6 +127,8 @@ struct FolderReaderView: View {
             store.activeReaderScheme = nil
             save()
             session.close()
+            // Back in the Library: have a page ready for the next folder.
+            ReaderPagePool.shared.prepare(after: .milliseconds(600))
         }
         .onChange(of: store.settings) { _, _ in pushSettings() }
         .onChange(of: store.documentPrefs.showTitleBlock) { _, _ in pushMetaPrefs() }
@@ -159,6 +170,8 @@ struct FolderReaderView: View {
                         .buttonStyle(.bordered)
                 }
                 .background(theme.background)
+            } else if let missing {
+                missingView(missing)
             }
 
             if findActive && !reader.selectionActive {
@@ -189,12 +202,12 @@ struct FolderReaderView: View {
                 }
                 .padding(.bottom, 20)
                 .transition(slide(.bottom))
-            } else if chromeVisible {
+            } else if chromeVisible && missing == nil {
                 bottomBar
                     .padding(.horizontal, 16)
                     .padding(.bottom, 8)
                     .transition(slide(.bottom))
-            } else if reader.isPaged && reader.pageCount > 1 {
+            } else if reader.isPaged && reader.pageCount > 1 && missing == nil {
                 Text("\(reader.page + 1) / \(reader.pageCount)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(theme.foreground.opacity(0.45))
@@ -215,7 +228,47 @@ struct FolderReaderView: View {
             try? await Task.sleep(for: .milliseconds(150))
             if !Task.isCancelled { showSpinner = session.isLoading }
         }
+        .background { keyboardPaging }
     }
+
+    private func missingView(_ missing: MissingDocument) -> some View {
+        ContentUnavailableView {
+            Label("“\(missing.title)” was moved or deleted", systemImage: "doc.questionmark")
+        } description: {
+            Text("It’s no longer in “\(folder.name)”. Your highlights in it are kept, in case it comes back.")
+        } actions: {
+            if let next = missing.replacement {
+                Button("Open “\(session.title(for: next))”") { Task { await open(next) } }
+                    .buttonStyle(.borderedProminent)
+            }
+            Button("Choose a File", systemImage: "folder") { show(.files) }
+                .buttonStyle(.bordered)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(theme.background)
+    }
+
+    /// Arrow keys, Space (Shift-Space back) and Page Up/Down turn pages on a hardware keyboard. These
+    /// catch the keys while the page isn't focused; once it is, reader.js handles the same keys.
+    private var keyboardPaging: some View {
+        let enabled = sheet == nil && !findActive && missing == nil && session.currentPath != nil && expanded == nil
+        return ZStack {
+            ForEach(Array(Self.pageKeys.enumerated()), id: \.offset) { _, key in
+                Button(key.forward ? "Next page" : "Previous page") { reader.call("turnPage", key.forward ? 1 : -1) }
+                    .keyboardShortcut(key.key, modifiers: key.modifiers)
+            }
+        }
+        .disabled(!enabled)
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private static let pageKeys: [(key: KeyEquivalent, modifiers: EventModifiers, forward: Bool)] = [
+        (.rightArrow, [], true), (.downArrow, [], true), (.pageDown, [], true), (.space, [], true),
+        (.leftArrow, [], false), (.upArrow, [], false), (.pageUp, [], false), (.space, .shift, false),
+    ]
 
     private var bottomBar: some View {
         HStack(spacing: 4) {
@@ -242,20 +295,6 @@ struct FolderReaderView: View {
 
             Spacer(minLength: 4)
 
-            if let info = reader.info {
-                Button { sheet = .flavour } label: {
-                    Text(flavourLabel(info))
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(.quaternary, in: Capsule())
-                        .fixedSize()
-                }
-                .layoutPriority(1)
-                .accessibilityLabel("Markdown flavour: \(flavourLabel(info))")
-            }
-
             Button { goToAdjacent(next: true) } label: {
                 Image(systemName: "chevron.right").frame(width: 44, height: 44)
             }
@@ -274,12 +313,12 @@ struct FolderReaderView: View {
             Button { Task { await toggleBookmark() } } label: {
                 Image(systemName: reader.visibleBookmarks.isEmpty ? "bookmark" : "bookmark.fill")
             }
-            .disabled(session.currentPath == nil)
+            .disabled(session.currentPath == nil || missing != nil)
             .keyboardShortcut("d", modifiers: .command)
             .accessibilityLabel(reader.visibleBookmarks.isEmpty ? "Bookmark this page" : "Remove bookmark")
             .help(reader.visibleBookmarks.isEmpty ? "Bookmark this page" : "Remove bookmark")
             Button { openFind() } label: { Image(systemName: "magnifyingglass") }
-                .disabled(session.currentPath == nil)
+                .disabled(session.currentPath == nil || missing != nil)
                 .keyboardShortcut("f", modifiers: .command)
                 .accessibilityLabel("Find in page")
                 .help("Find in page")
@@ -393,7 +432,7 @@ struct FolderReaderView: View {
             .presentationDetents([.medium, .large])
         case .settings:
             // Short, and the page behind is neither dimmed nor blocked, so every change is seen live.
-            FormatPanel()
+            FormatPanel(flavour: reader.info.map(flavourLabel)) { self.sheet = .flavour }
                 .presentationDetents([.height(FormatPanel.compactHeight), .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .height(FormatPanel.compactHeight)))
                 .presentationContentInteraction(.scrolls)
@@ -497,11 +536,26 @@ struct FolderReaderView: View {
 
     private func refreshFolder() async {
         guard session.tree != nil else { return }
+        let before = session.documents
         await session.refresh()
         if let tree = session.tree {
             reader.call("setFolder", FolderPayload(files: tree.allPaths, signals: .init(obsidian: tree.hasObsidian)))
         }
+        noticeIfCurrentMissing(previousOrder: before)
         await loadTitlesIfWanted()
+    }
+
+    /// The open file may have been moved, renamed or deleted while Margarine was in the background.
+    private func noticeIfCurrentMissing(previousOrder: [String]) {
+        guard let current = session.currentPath, !session.contains(current) else {
+            missing = nil
+            return
+        }
+        let replacement = FolderScanner.replacement(for: current, previousOrder: previousOrder, remaining: session.documents)
+        sheet = nil
+        closeFind()
+        chromeVisible = true
+        missing = MissingDocument(path: current, title: reader.info?.title ?? session.title(for: current), replacement: replacement)
     }
 
     // MARK: Export
@@ -604,12 +658,14 @@ struct FolderReaderView: View {
             let text = try await session.read(path)
             let state = documentState(for: path)
             state.lastOpenedAt = .now
+            if folder.lastDocumentPath != path { folder.lastDocumentTitle = nil }
             folder.lastDocumentPath = path
             folder.lastOpenedAt = .now
             docState = state
             // Controls show when the folder opens; moving to another document starts reading.
             if let previous = session.currentPath, previous != path { chromeVisible = false }
             session.currentPath = path
+            missing = nil
             annotations = fetchAnnotations(for: path)
             unattachedIDs = []
             let restore: ReaderPosition? = (fromStart || atEnd || fragment != nil) ? nil : (position ?? state.position)
@@ -634,6 +690,9 @@ struct FolderReaderView: View {
     private func handle(_ event: ReaderEvent) {
         switch event {
         case .rendered(let info):
+            if folder.lastDocumentPath == session.currentPath, folder.lastDocumentTitle != info.title {
+                folder.lastDocumentTitle = info.title // for the Library's "Continue:" line
+            }
             // Controls stay put until the reader turns a page, scrolls or taps: nothing
             // disappears on a timer from under a finger that is reaching for it.
             unattachedIDs = Set(info.unattached.compactMap(UUID.init(uuidString:)))

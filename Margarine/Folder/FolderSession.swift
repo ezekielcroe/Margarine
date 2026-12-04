@@ -32,7 +32,10 @@ final class FolderSession {
         defer { isLoading = false }
         close() // when trying again: each start of folder access needs its own stop
         do {
-            let url = try resolveRoot()
+            // The samples are unpacked off the main thread; a user folder only needs its bookmark resolved.
+            let url = folder.isSample
+                ? try await Task.detached(priority: .userInitiated) { try FolderAccess.installSamples() }.value
+                : try resolveRoot()
             rootURL = url
             tree = await Task.detached(priority: .userInitiated) { FolderScanner.scan(root: url) }.value
             if tree?.documents.isEmpty ?? true {
@@ -57,7 +60,6 @@ final class FolderSession {
     }
 
     private func resolveRoot() throws -> URL {
-        if folder.isSample { return try FolderAccess.installSamples() }
         guard let bookmark = folder.bookmark else { throw FolderAccessError.missingBookmark }
         let (url, stale) = try FolderAccess.resolve(bookmark)
         isAccessing = url.startAccessingSecurityScopedResource()
