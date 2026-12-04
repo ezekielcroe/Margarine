@@ -9,6 +9,7 @@ struct MargarineApp: App {
         WindowGroup {
             LibraryView()
                 .environment(settings)
+                .preferredColorScheme(settings.effectiveScheme)
         }
         .modelContainer(for: [LibraryFolder.self, DocumentState.self, Annotation.self])
     }

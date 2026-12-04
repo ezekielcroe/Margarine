@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @Environment(\.modelContext) private var context
+    @Environment(SettingsStore.self) private var store
     @Query(sort: \LibraryFolder.addedAt)
     private var folders: [LibraryFolder]
 
@@ -11,6 +12,7 @@ struct LibraryView: View {
     @State private var path: [LibraryFolder] = []
     @State private var pendingRemoval: LibraryFolder?
     @State private var errorMessage: String?
+    @State private var showSettings = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -30,9 +32,18 @@ struct LibraryView: View {
             }
             .navigationTitle("Margarine")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
+                        .keyboardShortcut(",", modifiers: .command)
+                        .help("Settings")
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button { importing = true } label: { Label("Add Folder", systemImage: "folder.badge.plus") }
+                        .help("Add folder")
                 }
+            }
+            .sheet(isPresented: $showSettings) {
+                SettingsView().preferredColorScheme(store.effectiveScheme)
             }
             .navigationDestination(for: LibraryFolder.self) { folder in
                 FolderReaderView(folder: folder)
@@ -40,7 +51,7 @@ struct LibraryView: View {
             .fileImporter(isPresented: $importing, allowedContentTypes: [.folder]) { result in
                 switch result {
                 case .success(let url): addFolder(url)
-                case .failure(let error): errorMessage = error.localizedDescription
+                case .failure: errorMessage = Self.addFailure
                 }
             }
             .confirmationDialog(
@@ -55,13 +66,15 @@ struct LibraryView: View {
                 Text("The folder and its files aren’t touched. Kept highlights come back if you add the folder again.")
             }
             .alert("Couldn’t Add Folder", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-                Button("OK", role: .cancel) {}
+                Button("Close", role: .cancel) {}
             } message: {
                 Text(errorMessage ?? "")
             }
         }
         .task { ensureSampleFolder() }
     }
+
+    private static let addFailure = "Margarine couldn’t get permission to read that folder. Try choosing it again in Files."
 
     private func ensureSampleFolder() {
         guard !folders.contains(where: \.isSample) else { return }
@@ -81,7 +94,7 @@ struct LibraryView: View {
             try context.save()
             path = [folder]
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.addFailure
         }
     }
 

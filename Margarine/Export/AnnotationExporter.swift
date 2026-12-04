@@ -40,6 +40,7 @@ enum AnnotationExporter {
             let text = try? await session.read(path)
             let headings = text.map(MarkdownOutline.headings(in:)) ?? []
             let title = text.flatMap(MarkdownOutline.title(in:)) ?? session.title(for: path)
+            let front = text.flatMap(FrontMatter.summary(in:))
             let items = (byPath[path] ?? []).map { annotation in
                 AnnotationExport.Item(
                     id: annotation.id,
@@ -55,7 +56,12 @@ enum AnnotationExporter {
                     modifiedAt: annotation.modifiedAt
                 )
             }
-            documents.append(AnnotationExport.Document(path: path, title: title, annotations: items))
+            documents.append(AnnotationExport.Document(
+                path: path, title: title,
+                authors: front.flatMap { $0.authors.isEmpty ? nil : $0.authors },
+                date: front?.date,
+                annotations: items
+            ))
         }
 
         return AnnotationExport(

@@ -25,6 +25,10 @@ nonisolated struct AnnotationExport: Codable, Equatable, Sendable {
         /// Relative to the folder root.
         var path: String
         var title: String
+        /// From the document's front matter, when it has them. Left out of the JSON otherwise.
+        var authors: [String]?
+        /// The front-matter date as written (e.g. "2024-05-01").
+        var date: String?
         var annotations: [Item]
     }
 
@@ -112,6 +116,10 @@ extension AnnotationExport {
             out.append("# \(Self.escapeHeading(document?.title ?? folder.name))")
             out.append("")
             if let document {
+                if let byline = Self.byline(document, locale: locale, timeZone: timeZone) {
+                    out.append(byline)
+                    out.append("")
+                }
                 out.append("\(total) from \(Self.link(document.path)) in *\(Self.escapeInline(folder.name))*. \(exported)")
             } else {
                 out.append(exported)
@@ -128,6 +136,10 @@ extension AnnotationExport {
                 out.append("")
                 out.append("## \(Self.escapeHeading(document.title))")
                 out.append("")
+                if let byline = Self.byline(document, locale: locale, timeZone: timeZone) {
+                    out.append(byline)
+                    out.append("")
+                }
                 out.append(Self.link(document.path))
             }
             var currentHeading: String?? = .none
@@ -168,6 +180,28 @@ extension AnnotationExport {
     private static func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
 
     /// `[name.md](<path/to/name.md>)`: the angle-bracket form allows spaces in the path.
+    /// "*By Ann and Bob · 1 May 2024*", from the document's front matter.
+    private static func byline(_ document: Document, locale: Locale, timeZone: TimeZone) -> String? {
+        var parts: [String] = []
+        if let authors = document.authors, !authors.isEmpty {
+            parts.append("By " + authors.map(escapeInline).formatted(.list(type: .and).locale(locale)))
+        }
+        if let date = document.date?.trimmingCharacters(in: .whitespaces), !date.isEmpty {
+            parts.append(escapeInline(formatDay(date, locale: locale, timeZone: timeZone)))
+        }
+        return parts.isEmpty ? nil : "*" + parts.joined(separator: " · ") + "*"
+    }
+
+    /// "2024-05-01" (optionally with a time) → "1 May 2024" in the locale; anything else as written.
+    private static func formatDay(_ text: String, locale: Locale, timeZone: TimeZone) -> String {
+        guard let match = text.prefixMatch(of: /(\d{4})-(\d{2})-(\d{2})(?=$|[T ])/),
+              let y = Int(match.1), let m = Int(match.2), let d = Int(match.3) else { return text }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        guard let day = calendar.date(from: DateComponents(year: y, month: m, day: d)) else { return text }
+        return day.formatted(Date.FormatStyle(date: .long, time: .omitted, locale: locale, calendar: calendar, timeZone: timeZone))
+    }
+
     private static func link(_ path: String) -> String {
         let name = (path as NSString).lastPathComponent
         let target = path.replacingOccurrences(of: "<", with: "%3C").replacingOccurrences(of: ">", with: "%3E")
@@ -303,14 +337,7 @@ nonisolated enum MarkdownOutline {
 
     /// The front matter `title:`, else the first top-level heading.
     static func title(in text: String) -> String? {
-        let lines = sourceLines(text)
-        if let end = frontMatterEnd(lines) {
-            for line in lines[1..<(end - 1)] where line.hasPrefix("title:") {
-                let value = line.dropFirst("title:".count).trimmingCharacters(in: .whitespaces)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-                if !value.isEmpty { return value }
-            }
-        }
+        if let title = FrontMatter.summary(in: text)?.title, !title.isEmpty { return title }
         return headings(in: text).first(where: { $0.level == 1 })?.text
     }
 
@@ -331,12 +358,7 @@ nonisolated enum MarkdownOutline {
 
     /// The line after closing front matter, if the file starts with it (matches the reader's rule).
     private static func frontMatterEnd(_ lines: [Substring]) -> Int? {
-        guard lines.first?.trimmingCharacters(in: .whitespaces) == "---" else { return nil }
-        for i in lines.indices.dropFirst() {
-            let t = lines[i].trimmingCharacters(in: .whitespaces)
-            if t == "---" || t == "..." { return i + 1 }
-        }
-        return nil
+        FrontMatter.end(of: lines)
     }
 
     private static func setextLevel(_ body: Substring) -> Int? {

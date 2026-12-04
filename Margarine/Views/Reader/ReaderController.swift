@@ -29,7 +29,39 @@ nonisolated struct RenderInfo: Decodable, Equatable, Sendable {
     var repairs: [Repair]
     var headings: [Heading]
     var title: String?
+    var meta: DocumentMeta?
     var unattached: [String]
+}
+
+/// A document's front matter as the reader page parsed it (see `describeFrontMatter` in md-plugins.js).
+nonisolated struct DocumentMeta: Decodable, Equatable, Sendable {
+    struct Field: Decodable, Equatable, Hashable, Sendable {
+        /// As written in the file.
+        var key: String
+        /// What a show/hide choice is stored under: the role for known fields, else `field:<key>`.
+        var id: String
+        /// title, subtitle, byline, date, updated, description, tags, status, source, lang, dir, aliases; nil if unknown.
+        var role: String?
+        var label: String
+        var text: String
+        var items: [String]?
+        /// Whether it can appear in the title block (false for language, aliases and the like).
+        var page: Bool
+
+        var display: String { items.map { $0.joined(separator: ", ") } ?? text }
+    }
+
+    var format: String
+    var raw: String
+    var partial: Bool
+    var fields: [Field]
+    var lang: String?
+    var dir: String?
+}
+
+nonisolated struct MetaPrefsPayload: Encodable, Sendable {
+    var show: Bool
+    var visibility: [String: Bool]
 }
 
 struct ExpandedBlock: Identifiable {
@@ -40,6 +72,7 @@ struct ExpandedBlock: Identifiable {
 
 enum ReaderEvent {
     case rendered(RenderInfo)
+    case metaTapped
     case position(ReaderPosition, progress: Double, byUser: Bool)
     case tap
     case edge(next: Bool)
@@ -198,6 +231,8 @@ final class ReaderController: NSObject {
             selectionActive = dict["active"] as? Bool ?? false
         case "tap":
             onEvent?(.tap)
+        case "meta":
+            onEvent?(.metaTapped)
         case "edge":
             onEvent?(.edge(next: (dict["dir"] as? String) == "next"))
         case "open":

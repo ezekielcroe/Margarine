@@ -15,6 +15,9 @@ final class FolderSession {
     var backStack: [BackEntry] = []
     var errorMessage: String?
     private(set) var isLoading = true
+    /// Front-matter titles by path, for files whose title differs from their file name. Filled by
+    /// `loadFrontMatterTitles()` only when the reader turns that option on.
+    private(set) var frontMatterTitles: [String: String] = [:]
 
     @ObservationIgnored private(set) var rootURL: URL?
     @ObservationIgnored private var isAccessing = false
@@ -25,16 +28,17 @@ final class FolderSession {
 
     func open() async {
         isLoading = true
+        errorMessage = nil
         defer { isLoading = false }
         do {
             let url = try resolveRoot()
             rootURL = url
             tree = await Task.detached(priority: .userInitiated) { FolderScanner.scan(root: url) }.value
             if tree?.documents.isEmpty ?? true {
-                errorMessage = "There are no Markdown files in “\(folder.name)” or its subfolders."
+                errorMessage = "There are no Markdown files in “\(folder.name)” or its subfolders. Add some in the Files app, then try again."
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = "Margarine can no longer reach “\(folder.name)”. If it was moved or renamed, remove it from your Library and add it again."
         }
     }
 
@@ -85,6 +89,30 @@ final class FolderSession {
 
     func title(for path: String) -> String {
         FolderScanner.title(forFileName: (path as NSString).lastPathComponent)
+    }
+
+    /// Reads the start of each downloaded file for its front-matter title. Files still in iCloud are
+    /// skipped rather than downloaded just for a title.
+    func loadFrontMatterTitles() async {
+        guard let root = rootURL else { return }
+        let paths = documents
+        let titles = await Task.detached(priority: .utility) { () -> [String: String] in
+            var out: [String: String] = [:]
+            for path in paths {
+                let url = root.appending(path: path)
+                if let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus,
+                   status != .current { continue }
+                guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
+                let data = (try? handle.read(upToCount: 16_384)) ?? Data()
+                try? handle.close()
+                let head = String(decoding: data, as: UTF8.self)
+                guard let title = FrontMatter.summary(in: head)?.title?.trimmingCharacters(in: .whitespaces), !title.isEmpty else { continue }
+                let fileTitle = FolderScanner.title(forFileName: (path as NSString).lastPathComponent)
+                if title.caseInsensitiveCompare(fileTitle) != .orderedSame { out[path] = title }
+            }
+            return out
+        }.value
+        if titles != frontMatterTitles { frontMatterTitles = titles }
     }
 
     func read(_ path: String) async throws -> String {

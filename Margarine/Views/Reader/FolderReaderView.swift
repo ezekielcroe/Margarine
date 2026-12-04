@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 
 enum ReaderSheet: Identifiable {
-    case files, outline, annotations, settings, flavour
+    case files, outline, annotations, settings, flavour, info
     case editAnnotation(UUID, focusNote: Bool = false)
 
     var id: String {
@@ -12,6 +12,7 @@ enum ReaderSheet: Identifiable {
         case .annotations: "annotations"
         case .settings: "settings"
         case .flavour: "flavour"
+        case .info: "info"
         case .editAnnotation(let id, _): "edit-\(id)"
         }
     }
@@ -38,6 +39,7 @@ struct FolderReaderView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var session: FolderSession
     @State private var reader = ReaderController()
@@ -55,6 +57,7 @@ struct FolderReaderView: View {
     @State private var isWide = false
     @State private var findActive = false
     @State private var findQuery = ""
+    @State private var showSpinner = false
 
     init(folder: LibraryFolder) {
         self.folder = folder
@@ -63,10 +66,16 @@ struct FolderReaderView: View {
 
     private var theme: ReaderSettings.Theme { store.settings.resolvedTheme(colorScheme) }
 
-    /// A light or dark reading theme forces the matching system appearance. Each sheet and cover is its
-    /// own presentation, so they need this too or they stay in the system appearance.
-    private var forcedScheme: ColorScheme? {
-        store.settings.theme == .system ? nil : (theme.isDark ? .dark : .light)
+    /// A light or dark reading theme makes the chrome around the page match it. The app root applies
+    /// it (`SettingsStore.effectiveScheme`); each sheet and cover is its own presentation, so they
+    /// apply it too.
+    private var readerScheme: ColorScheme? {
+        store.settings.theme == .system ? nil : (store.settings.theme.isDark ? .dark : .light)
+    }
+
+    /// Slides in from an edge, or just fades with Reduce Motion on.
+    private func slide(_ edge: Edge) -> AnyTransition {
+        reduceMotion ? .opacity : .move(edge: edge).combined(with: .opacity)
     }
 
     var body: some View {
@@ -76,7 +85,7 @@ struct FolderReaderView: View {
                 if wide && panelVisible {
                     companionPanel
                         .frame(width: geo.size.width / 2)
-                        .transition(.move(edge: .leading))
+                        .transition(reduceMotion ? .opacity : .move(edge: .leading))
                     Divider()
                 }
                 readerArea
@@ -89,12 +98,11 @@ struct FolderReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarContent }
         .toolbar(chromeVisible ? .visible : .hidden, for: .navigationBar)
-        .preferredColorScheme(forcedScheme)
         .statusBarHidden(!chromeVisible)
-        .sheet(item: $sheet) { sheetContent($0).preferredColorScheme(forcedScheme) }
+        .sheet(item: $sheet) { sheetContent($0).preferredColorScheme(store.effectiveScheme) }
         .fullScreenCover(item: $expanded) { block in
             ExpandedBlockView(block: block, settings: store.settings.payload(colorScheme), folderRoot: session.rootURL, background: theme.background)
-                .preferredColorScheme(forcedScheme)
+                .preferredColorScheme(store.effectiveScheme)
         }
         .confirmationDialog("Open this link in your browser?", isPresented: externalBinding, titleVisibility: .visible, presenting: pendingExternal) { url in
             Button("Open in Browser") { openURL(url) }
@@ -104,8 +112,16 @@ struct FolderReaderView: View {
         }
         .overlay(alignment: .top) { toastView }
         .task { await start() }
-        .onDisappear { session.close() }
+        .onAppear { store.activeReaderScheme = readerScheme }
+        .onChange(of: store.settings.theme) { _, _ in store.activeReaderScheme = readerScheme }
+        .onDisappear {
+            store.activeReaderScheme = nil
+            session.close()
+        }
         .onChange(of: store.settings) { _, _ in pushSettings() }
+        .onChange(of: store.documentPrefs.showTitleBlock) { _, _ in pushMetaPrefs() }
+        .onChange(of: store.documentPrefs.fieldVisibility) { _, _ in pushMetaPrefs() }
+        .onChange(of: store.documentPrefs.showFrontMatterTitles) { _, _ in Task { await loadTitlesIfWanted() } }
         .onChange(of: colorScheme) { _, _ in pushSettings() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await refreshFolder() } }
@@ -125,10 +141,18 @@ struct FolderReaderView: View {
             .ignoresSafeArea()
 
             if session.isLoading {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Most folders open in well under a second: no spinner unless it is actually slow.
+                if showSpinner { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
             } else if let message = session.errorMessage {
-                ContentUnavailableView("Can’t Open Folder", systemImage: "folder.badge.questionmark", description: Text(message))
-                    .background(theme.background)
+                ContentUnavailableView {
+                    Label("Can’t open this folder", systemImage: "folder.badge.questionmark")
+                } description: {
+                    Text(message)
+                } actions: {
+                    Button("Try again", systemImage: "arrow.clockwise") { Task { await start() } }
+                        .buttonStyle(.bordered)
+                }
+                .background(theme.background)
             }
 
             if findActive && !reader.selectionActive {
@@ -144,7 +168,7 @@ struct FolderReaderView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(slide(.bottom))
                 // Search as the reader types, once they pause.
                 .task(id: findQuery) {
                     try? await Task.sleep(for: .milliseconds(180))
@@ -158,15 +182,15 @@ struct FolderReaderView: View {
                     Task { await addHighlight(color: .yellow, editNote: true) }
                 }
                 .padding(.bottom, 20)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(slide(.bottom))
             } else if chromeVisible {
                 bottomBar
                     .padding(.horizontal, 16)
                     .padding(.bottom, 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(slide(.bottom))
             } else if reader.isPaged && reader.pageCount > 1 {
                 Text("\(reader.page + 1) / \(reader.pageCount)")
-                    .font(.caption2.monospacedDigit())
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(theme.foreground.opacity(0.45))
                     .padding(.bottom, 6)
                     // Centre under the full-width text, not the safe area (the Duo cover keeps a side
@@ -179,19 +203,26 @@ struct FolderReaderView: View {
         .animation(.easeOut(duration: 0.2), value: chromeVisible)
         .animation(.easeOut(duration: 0.2), value: reader.selectionActive)
         .animation(.easeOut(duration: 0.2), value: findActive)
+        .task(id: session.isLoading) {
+            showSpinner = false
+            guard session.isLoading else { return }
+            try? await Task.sleep(for: .milliseconds(150))
+            if !Task.isCancelled { showSpinner = session.isLoading }
+        }
     }
 
     private var bottomBar: some View {
         HStack(spacing: 4) {
             Button { goToAdjacent(next: false) } label: {
-                Image(systemName: "chevron.left").frame(width: 36, height: 36)
+                Image(systemName: "chevron.left").frame(width: 44, height: 44)
             }
             .disabled(previousPath == nil)
+            .keyboardShortcut("[", modifiers: .command)
             .accessibilityLabel("Previous document")
 
             if !session.backStack.isEmpty {
                 Button { goBack() } label: {
-                    Image(systemName: "arrow.uturn.backward").frame(width: 36, height: 36)
+                    Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Back to where you were")
             }
@@ -220,13 +251,14 @@ struct FolderReaderView: View {
             }
 
             Button { goToAdjacent(next: true) } label: {
-                Image(systemName: "chevron.right").frame(width: 36, height: 36)
+                Image(systemName: "chevron.right").frame(width: 44, height: 44)
             }
             .disabled(nextPath == nil)
+            .keyboardShortcut("]", modifiers: .command)
             .accessibilityLabel("Next document")
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
         .glassEffect(.regular, in: .capsule)
     }
 
@@ -237,21 +269,29 @@ struct FolderReaderView: View {
                 Image(systemName: reader.visibleBookmarks.isEmpty ? "bookmark" : "bookmark.fill")
             }
             .disabled(session.currentPath == nil)
-            .accessibilityLabel(reader.visibleBookmarks.isEmpty ? "Add bookmark" : "Remove bookmark")
+            .keyboardShortcut("d", modifiers: .command)
+            .accessibilityLabel(reader.visibleBookmarks.isEmpty ? "Bookmark this page" : "Remove bookmark")
+            .help(reader.visibleBookmarks.isEmpty ? "Bookmark this page" : "Remove bookmark")
             Button { openFind() } label: { Image(systemName: "magnifyingglass") }
                 .disabled(session.currentPath == nil)
+                .keyboardShortcut("f", modifiers: .command)
                 .accessibilityLabel("Find in page")
+                .help("Find in page")
         }
         ToolbarSpacer(.fixed, placement: .topBarTrailing)
         ToolbarItemGroup(placement: .topBarTrailing) {
             Button { show(.files) } label: { Image(systemName: "folder") }
                 .accessibilityLabel("Files in this folder")
+                .help("Files in this folder")
             Button { show(.outline) } label: { Image(systemName: "list.bullet") }
                 .accessibilityLabel("Contents")
+                .help("Contents")
             Button { show(.annotations) } label: { Image(systemName: "highlighter") }
                 .accessibilityLabel("Bookmarks and highlights")
-            Button { sheet = .settings } label: { Image(systemName: "textformat.size") }
-                .accessibilityLabel("Reading settings")
+                .help("Bookmarks and highlights")
+            Button { openFormat() } label: { Image(systemName: "textformat.size") }
+                .accessibilityLabel("Format text")
+                .help("Format text")
         }
     }
 
@@ -285,22 +325,33 @@ struct FolderReaderView: View {
                 nodes: session.tree?.nodes ?? [],
                 documents: session.documents,
                 currentPath: session.currentPath,
-                states: documentStates()
+                states: documentStates(),
+                subtitles: store.documentPrefs.showFrontMatterTitles ? session.frontMatterTitles : [:]
             ) { path in
                 if dismissOnSelect { sheet = nil }
                 Task { await open(path) }
             }
         case .outline:
-            OutlineList(headings: reader.info?.headings ?? []) { heading in
+            OutlineList(headings: reader.info?.headings ?? [],
+                        onInfo: reader.info?.meta == nil ? nil : { sheet = .info }) { heading in
                 if dismissOnSelect { sheet = nil }
                 reader.call("goToLine", heading.line)
             }
         case .annotations:
-            AnnotationsList(annotations: annotations, unattached: unattachedIDs) { annotation in
+            AnnotationsList(annotations: annotations, unattached: unattachedIDs,
+                            onBookmarkPage: session.currentPath == nil ? nil : {
+                                if dismissOnSelect { sheet = nil }
+                                Task { await toggleBookmark() }
+                            }) { annotation in
                 if dismissOnSelect { sheet = nil }
                 reader.call("goToAnnotation", annotation.id.uuidString)
             } onEdit: { annotation in
                 sheet = .editAnnotation(annotation.id)
+            } onRename: { annotation, label in
+                annotation.note = label
+                annotation.modifiedAt = .now
+                try? context.save()
+                reloadAnnotations()
             } onDelete: { annotation in
                 delete(annotation)
             }
@@ -327,7 +378,7 @@ struct FolderReaderView: View {
         case .annotations:
             NavigationStack {
                 panelContent(.annotations, dismissOnSelect: true)
-                    .navigationTitle("Annotations")
+                    .navigationTitle("Bookmarks and highlights")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) { exportMenu }
@@ -335,8 +386,11 @@ struct FolderReaderView: View {
             }
             .presentationDetents([.medium, .large])
         case .settings:
-            ReaderSettingsSheet()
-                .presentationDetents([.medium, .large])
+            // Short, and the page behind is neither dimmed nor blocked, so every change is seen live.
+            FormatPanel()
+                .presentationDetents([.height(FormatPanel.compactHeight), .large])
+                .presentationBackgroundInteraction(.enabled(upThrough: .height(FormatPanel.compactHeight)))
+                .presentationContentInteraction(.scrolls)
         case .flavour:
             if let info = reader.info {
                 FlavourSheet(
@@ -352,6 +406,9 @@ struct FolderReaderView: View {
                 }
                 .presentationDetents([.medium, .large])
             }
+        case .info:
+            DocumentInfoSheet(meta: reader.info?.meta)
+                .presentationDetents([.medium, .large])
         case .editAnnotation(let id, let focusNote):
             if let annotation = annotation(with: id) {
                 AnnotationEditor(annotation: annotation, focusNote: focusNote) {
@@ -369,8 +426,8 @@ struct FolderReaderView: View {
                 }
                 .presentationDetents([.medium, .large])
             } else {
-                ContentUnavailableView("Highlight Not Found", systemImage: "highlighter",
-                                       description: Text("It may have been deleted."))
+                ContentUnavailableView("This mark was deleted", systemImage: "highlighter",
+                                       description: Text("Close this and pick another from Bookmarks and highlights."))
                     .presentationDetents([.medium])
             }
         }
@@ -381,11 +438,14 @@ struct FolderReaderView: View {
         if let toast {
             Text(toast)
                 .font(.subheadline.weight(.medium))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .glassEffect(.regular, in: .capsule)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .glassEffect(.regular, in: .rect(cornerRadius: 20))
+                .padding(.horizontal, 24)
                 .padding(.top, 8)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .accessibilityAddTraits(.isStaticText)
+                .transition(slide(.top))
         }
     }
 
@@ -415,11 +475,18 @@ struct FolderReaderView: View {
     private func start() async {
         reader.onEvent = { event in handle(event) }
         pushSettings()
+        pushMetaPrefs()
         await session.open()
         reader.schemeHandler.folderRoot = session.rootURL
         guard let tree = session.tree else { return }
         reader.call("setFolder", FolderPayload(files: tree.allPaths, signals: .init(obsidian: tree.hasObsidian)))
         if let path = session.initialPath { await open(path) }
+        await loadTitlesIfWanted()
+    }
+
+    private func loadTitlesIfWanted() async {
+        guard store.documentPrefs.showFrontMatterTitles, session.tree != nil else { return }
+        await session.loadFrontMatterTitles()
     }
 
     private func refreshFolder() async {
@@ -428,6 +495,7 @@ struct FolderReaderView: View {
         if let tree = session.tree {
             reader.call("setFolder", FolderPayload(files: tree.allPaths, signals: .init(obsidian: tree.hasObsidian)))
         }
+        await loadTitlesIfWanted()
     }
 
     // MARK: Export
@@ -442,13 +510,14 @@ struct FolderReaderView: View {
         guard let snapshot = await AnnotationExporter.snapshot(
             scope: scope, folder: folder, currentPath: session.currentPath, session: session, context: context
         ) else {
-            showToast(scope == .folder ? "Nothing marked in this folder yet" : "Nothing marked in this document yet")
+            showToast(scope == .folder ? "Nothing to export yet. Highlight or bookmark something first."
+                                       : "Nothing to export in this document yet")
             return
         }
         do {
             AnnotationExporter.share(try AnnotationExporter.write(snapshot, as: format))
         } catch {
-            showToast("Couldn’t export")
+            showToast("Couldn’t create the export file. Try again.")
         }
     }
 
@@ -468,7 +537,7 @@ struct FolderReaderView: View {
             return
         }
         guard let anchor = await reader.captureBookmark() else {
-            showToast("Nothing here to bookmark")
+            showToast("No text on this page to bookmark")
             return
         }
         let bookmark = Annotation(folderID: folder.id, path: path, color: HighlightColor.yellow.rawValue, anchor: anchor)
@@ -476,7 +545,12 @@ struct FolderReaderView: View {
         context.insert(bookmark)
         try? context.save()
         reloadAnnotations()
-        showToast("Bookmarked")
+        showToast("Page bookmarked")
+    }
+
+    private func openFormat() {
+        chromeVisible = false // clear the view onto the page
+        sheet = .settings
     }
 
     private func openFind() {
@@ -491,6 +565,10 @@ struct FolderReaderView: View {
         reader.call("clearFind")
     }
 
+    private func pushMetaPrefs() {
+        reader.call("setMetaPrefs", store.documentPrefs.payload)
+    }
+
     private func pushSettings() {
         reader.call("applySettings", store.settings.payload(colorScheme))
     }
@@ -503,7 +581,7 @@ struct FolderReaderView: View {
         default: nil
         }
         if isWide, let tab {
-            withAnimation(.snappy) {
+            withAnimation(.easeOut(duration: 0.3)) {
                 if panelVisible && panelTab == tab { panelVisible = false } else { panelTab = tab; panelVisible = true }
             }
         } else {
@@ -543,7 +621,7 @@ struct FolderReaderView: View {
             ))
             try? context.save()
         } catch {
-            showToast("Couldn’t open “\(session.title(for: path))”")
+            showToast("Couldn’t open “\(session.title(for: path))”. Make sure it’s downloaded, then try again.")
         }
     }
 
@@ -568,6 +646,8 @@ struct FolderReaderView: View {
             }
         case .tap:
             chromeVisible.toggle()
+        case .metaTapped:
+            sheet = .info
         case .edge(let next):
             goToAdjacent(next: next)
         case .open(let path, let fragment):
@@ -595,6 +675,7 @@ struct FolderReaderView: View {
         case .contentProcessRestarted:
             if let path = session.currentPath {
                 pushSettings()
+                pushMetaPrefs()
                 if let tree = session.tree {
                     reader.call("setFolder", FolderPayload(files: tree.allPaths, signals: .init(obsidian: tree.hasObsidian)))
                 }
@@ -695,10 +776,13 @@ struct FolderReaderView: View {
     }
 
     private func showToast(_ message: String) {
-        withAnimation { toast = message }
+        withAnimation(.easeOut(duration: 0.2)) { toast = message }
+        AccessibilityNotification.Announcement(message).post()
+        // Long enough to read: longer messages stay up longer.
+        let seconds = 1.8 + Double(max(0, message.count - 24)) * 0.05
         Task {
-            try? await Task.sleep(for: .seconds(1.8))
-            withAnimation { if toast == message { toast = nil } }
+            try? await Task.sleep(for: .seconds(seconds))
+            withAnimation(.easeOut(duration: 0.2)) { if toast == message { toast = nil } }
         }
     }
 }

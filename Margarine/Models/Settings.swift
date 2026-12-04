@@ -99,13 +99,80 @@ extension ReaderSettings.Theme {
     var isDark: Bool { self == .dark || self == .black }
 }
 
+/// How front matter is shown. Global, so a choice made in one document carries over to the next.
+struct DocumentDisplayPrefs: Codable, Equatable {
+    /// The title block at the top of a document.
+    var showTitleBlock = true
+    /// Per field (`DocumentMeta.Field.id`): shown in the title block or not. Missing = the default:
+    /// known fields shown, unknown ones hidden.
+    var fieldVisibility: [String: Bool] = [:]
+    /// The Files list shows each file's front-matter title under its name.
+    var showFrontMatterTitles = false
+
+    init() {}
+
+    // Tolerant decoding, so adding a preference later never resets the others.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        showTitleBlock = try c.decodeIfPresent(Bool.self, forKey: .showTitleBlock) ?? true
+        fieldVisibility = try c.decodeIfPresent([String: Bool].self, forKey: .fieldVisibility) ?? [:]
+        showFrontMatterTitles = try c.decodeIfPresent(Bool.self, forKey: .showFrontMatterTitles) ?? false
+    }
+
+    func isShown(_ field: DocumentMeta.Field) -> Bool {
+        field.page && (fieldVisibility[field.id] ?? (field.role != nil))
+    }
+
+    var payload: MetaPrefsPayload { MetaPrefsPayload(show: showTitleBlock, visibility: fieldVisibility) }
+}
+
+/// Light or dark for the app around the page: the library, menus and sheets.
+enum Appearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
 @Observable
 final class SettingsStore {
     private static let key = "readerSettings"
+    private static let appearanceKey = "appearance"
+    private static let documentKey = "documentDisplay"
+
+    var documentPrefs: DocumentDisplayPrefs {
+        didSet {
+            if let data = try? JSONEncoder().encode(documentPrefs) { UserDefaults.standard.set(data, forKey: Self.documentKey) }
+        }
+    }
 
     var settings: ReaderSettings {
         didSet { save() }
     }
+
+    /// Stored on its own key so older saved reader settings keep decoding.
+    var appearance: Appearance {
+        didSet { UserDefaults.standard.set(appearance.rawValue, forKey: Self.appearanceKey) }
+    }
+
+    /// Set by the reader while it is open with an explicit theme (Light, Sepia, Dark, Black), so the
+    /// chrome and sheets over the page match it. `nil` when no reader is open or its theme is Auto.
+    var activeReaderScheme: ColorScheme?
+
+    /// The one scheme applied at the root of the window.
+    var effectiveScheme: ColorScheme? { activeReaderScheme ?? appearance.colorScheme }
 
     init() {
         if let data = UserDefaults.standard.data(forKey: Self.key),
@@ -114,6 +181,9 @@ final class SettingsStore {
         } else {
             settings = ReaderSettings()
         }
+        appearance = UserDefaults.standard.string(forKey: Self.appearanceKey).flatMap(Appearance.init(rawValue:)) ?? .system
+        documentPrefs = UserDefaults.standard.data(forKey: Self.documentKey)
+            .flatMap { try? JSONDecoder().decode(DocumentDisplayPrefs.self, from: $0) } ?? DocumentDisplayPrefs()
     }
 
     private func save() {

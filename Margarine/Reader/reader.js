@@ -14,9 +14,17 @@
   const pager = document.getElementById('pager');
   const content = document.getElementById('content');
   const endcard = document.getElementById('endcard');
+  // The bookmark ribbon: hangs from the top edge in the right margin while the page is bookmarked.
+  const ribbon = document.createElement('div');
+  ribbon.id = 'mg-ribbon';
+  ribbon.hidden = true;
+  document.body.appendChild(ribbon);
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  function scrollBehavior() { return reduceMotion.matches ? 'auto' : 'smooth'; }
 
   const S = {
     path: null,
+    title: '',
     files: P.buildFileIndex([]),
     signals: {},
     settings: { theme: 'light', font: 'serif', size: 19, lineHeight: 1.55, measure: 66, justify: false, mode: 'scroll', spread: true },
@@ -39,7 +47,15 @@
     selectionWasActive: false,
     fragmentMode: false,
     insets: { top: 0, bottom: 0, left: 0, right: 0, cutoutTop: 0, cutoutBottom: 0 },
+    meta: null,
+    // Which front-matter fields the title block shows: { show, visibility: { id: bool } }. Set by Swift;
+    // global, so a choice carries over to the next document.
+    metaPrefs: { show: true, visibility: {} },
+    metaExpanded: false,
   };
+
+  // Page furniture made by the reader, not the document: never highlighted, found, or bookmarked.
+  const FURNITURE = '.mg-endpage, .mg-titleblock';
 
   // ------------------------------------------------------------------ bridge
 
@@ -104,6 +120,12 @@
     });
     content.innerHTML = res.html + '<span id="mg-end"></span>';
     S.text = null;
+    S.meta = res.meta || null;
+    S.metaExpanded = false;
+    applyDocumentLanguage();
+    buildTitleBlock();
+    const h1 = (res.headings || []).find((h) => h.level === 1);
+    S.title = res.title || (h1 && h1.text) || fileTitle(p.path);
     for (const img of content.querySelectorAll('img')) {
       img.addEventListener('load', () => relayout(), { once: true });
       img.addEventListener('error', () => img.classList.add('mg-broken-img'), { once: true });
@@ -125,9 +147,165 @@
       repairs: res.repairs,
       headings: res.headings,
       title: res.title,
+      meta: res.meta,
       unattached,
     });
     if (document.fonts && document.fonts.status !== 'loaded') document.fonts.ready.then(() => relayout());
+  }
+
+  // ------------------------------------------------------------ title block
+
+  function applyDocumentLanguage() {
+    const m = S.meta;
+    if (m && m.lang) content.setAttribute('lang', m.lang); else content.removeAttribute('lang');
+    if (m && m.dir) content.setAttribute('dir', m.dir); else content.removeAttribute('dir');
+  }
+
+  function metaShown(field) {
+    if (!field.page) return false;
+    const v = S.metaPrefs.visibility[field.id];
+    return v === undefined ? field.role !== null : !!v;
+  }
+
+  function formatDate(text) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/.exec(String(text).trim());
+    if (!m) return String(text);
+    const d = new Date(+m[1], +m[2] - 1, +m[3]);
+    if (isNaN(d)) return String(text);
+    try { return new Intl.DateTimeFormat(undefined, { dateStyle: 'long' }).format(d); } catch (e) { return String(text); }
+  }
+
+  function joinNames(items) {
+    try { return new Intl.ListFormat(undefined, { style: 'long', type: 'conjunction' }).format(items); }
+    catch (e) { return items.join(', '); }
+  }
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  /** A book-style title block from the front matter, at the top of the first page (below the
+   *  document's own first heading when that already is the title). */
+  function buildTitleBlock() {
+    const old = content.querySelector('.mg-titleblock');
+    if (old) old.remove();
+    const m = S.meta;
+    if (!m || !S.metaPrefs.show) return;
+    const shown = m.fields.filter(metaShown);
+    if (!shown.length) return;
+    const first = (role) => shown.find((f) => f.role === role && f.text.trim());
+
+    const firstEl = content.firstElementChild;
+    const norm = (t) => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const title = first('title');
+    const headingIsTitle = title && firstEl && firstEl.matches('h1') && norm(firstEl.textContent) === norm(title.text);
+
+    const block = el('header', 'mg-titleblock');
+    const status = first('status');
+    if (status) block.append(el('p', 'mg-tb-status', status.text));
+    if (title && !headingIsTitle) block.append(el('h1', 'mg-tb-title', title.text));
+    const subtitle = first('subtitle');
+    if (subtitle) block.append(el('p', 'mg-tb-subtitle', subtitle.text));
+    const byline = first('byline');
+    if (byline && byline.items && byline.items.length) block.append(el('p', 'mg-tb-byline', 'By ' + joinNames(byline.items)));
+    const date = first('date');
+    const updated = first('updated');
+    const dates = [];
+    if (date) dates.push(formatDate(date.text));
+    if (updated && (!date || updated.text !== date.text)) dates.push('Updated ' + formatDate(updated.text));
+    if (dates.length) block.append(el('p', 'mg-tb-dates', dates.join(' · ')));
+    const description = first('description');
+    if (description) {
+      const wrap = el('div', 'mg-tb-description');
+      for (const para of description.text.split(/\n\s*\n/)) wrap.append(el('p', null, para.trim()));
+      block.append(wrap);
+      if (description.text.length > 320) {
+        wrap.classList.toggle('mg-tb-clamped', !S.metaExpanded);
+        const more = el('button', 'mg-tb-more', S.metaExpanded ? 'Show less' : 'Show more');
+        more.type = 'button';
+        block.append(more);
+      }
+    }
+    const tags = [];
+    for (const f of shown) if (f.role === 'tags') for (const t of f.items || []) if (!tags.includes(t)) tags.push(t);
+    if (tags.length) {
+      const list = el('ul', 'mg-tb-tags');
+      list.setAttribute('aria-label', 'Tags');
+      for (const t of tags) list.append(el('li', null, t));
+      block.append(list);
+    }
+    const extras = shown.filter((f) => f.role === null);
+    if (extras.length) {
+      const dl = el('dl', 'mg-tb-extra');
+      for (const f of extras) {
+        const row = el('div');
+        row.append(el('dt', null, f.label), el('dd', null, f.text));
+        dl.append(row);
+      }
+      block.append(dl);
+    }
+    const source = first('source');
+    if (source) {
+      const p = el('p', 'mg-tb-source', 'Source: ');
+      let host = null;
+      try { const u = new URL(source.text.trim()); if (/^https?:$/.test(u.protocol)) host = u.hostname.replace(/^www\./, ''); } catch (e) { /* not a URL */ }
+      if (host) {
+        const a = el('a', null, host);
+        a.href = source.text.trim();
+        a.dataset.external = source.text.trim();
+        p.append(a);
+      } else p.append(document.createTextNode(source.text));
+      block.append(p);
+    }
+    if (!block.childElementCount) return;
+    if (headingIsTitle) firstEl.after(block); else content.prepend(block);
+  }
+
+  function setMetaPrefs(p) {
+    S.metaPrefs = { show: p.show !== false, visibility: p.visibility || {} };
+    if (!S.path) return;
+    buildTitleBlock();
+    S.text = null;
+    relayout();
+  }
+
+  function fileTitle(path) {
+    return String(path || '').split('/').pop().replace(/\.(md|markdown|mdown|mkd)$/i, '');
+  }
+
+  /** Paged mode: a last page saying the document has ended, with the next one a tap away. */
+  function updateEndPage() {
+    const old = content.querySelector('.mg-endpage');
+    if (old) old.remove();
+    if (!paged() || !S.path) return;
+    const page = document.createElement('div');
+    page.className = 'mg-endpage';
+    const title = document.createElement('p');
+    title.className = 'mg-endpage-title';
+    title.textContent = S.title ? `End of “${S.title}”` : 'End of document';
+    page.append(title);
+    if (S.next) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'mg-endpage-next';
+      const label = document.createElement('span');
+      label.className = 'mg-endpage-label';
+      label.textContent = 'Read next';
+      const doc = document.createElement('span');
+      doc.className = 'mg-endpage-doc';
+      doc.textContent = S.next.title;
+      button.append(label, doc);
+      page.append(button);
+    } else {
+      const note = document.createElement('p');
+      note.className = 'mg-endpage-note';
+      note.textContent = 'That’s the last document in this folder.';
+      page.append(note);
+    }
+    content.insertBefore(page, document.getElementById('mg-end'));
   }
 
   function updateEndcard() {
@@ -164,6 +342,7 @@
     const st = S.settings;
     html.dataset.mode = paged() ? 'paged' : 'scroll';
     uncollapseBlocks();
+    updateEndPage();
     const W = window.innerWidth;
     const H = window.innerHeight;
     const inset = insets();
@@ -227,7 +406,7 @@
   }
 
   function setTranslate(x, animate) {
-    content.style.transition = animate ? 'transform 260ms cubic-bezier(.2,.7,.2,1)' : 'none';
+    content.style.transition = animate && !reduceMotion.matches ? 'transform 300ms cubic-bezier(.2,.7,.2,1)' : 'none';
     content.style.transform = `translate3d(${x}px,0,0)`;
   }
 
@@ -365,7 +544,7 @@
       goToPage(pageOfX(r.left), animate);
     } else {
       const r = el.getBoundingClientRect();
-      window.scrollTo({ top: window.scrollY + r.top - readerTop() - 8, behavior: animate ? 'smooth' : 'auto' });
+      window.scrollTo({ top: window.scrollY + r.top - readerTop() - 8, behavior: animate ? scrollBehavior() : 'auto' });
       setTimeout(() => updatePosition(), animate ? 400 : 0);
     }
   }
@@ -383,7 +562,12 @@
   }
 
   function goToEnd() {
-    if (paged()) goToPage(S.pageCount - 1, false, true);
+    if (paged()) {
+      // The last page with text on it (the end page comes after it).
+      const last = S.leaves[S.leaves.length - 1];
+      const rects = last ? liveRects(last) : [];
+      goToPage(rects.length ? pageOfX(rects[rects.length - 1].left) : S.pageCount - 1, false, true);
+    }
     else window.scrollTo(0, document.documentElement.scrollHeight);
     settlePosition();
   }
@@ -425,6 +609,7 @@
       paged: paged(),
       marks: visibleMarks(),
     };
+    updateRibbon(body.marks.length > 0);
     const key = JSON.stringify(body);
     if (!force && key === S.lastPosted) return;
     S.lastPosted = key;
@@ -519,7 +704,9 @@
     const nodes = [];
     const starts = [];
     let text = '';
-    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => (n.parentElement && n.parentElement.closest(FURNITURE) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    });
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
       nodes.push(n);
       starts.push(text.length);
@@ -637,7 +824,6 @@
   function paintAnnotations() {
     S.ranges.clear();
     S.marks.clear();
-    for (const el of content.querySelectorAll('.mg-bookmarked')) el.classList.remove('mg-bookmarked');
     const unattached = [];
     const supported = highlightsSupported();
     if (supported) CSS.highlights.clear();
@@ -647,10 +833,8 @@
       const r = anchor(a, idx);
       if (!r) { unattached.push(a.id); continue; }
       if (a.kind === 'bookmark') {
-        // A bookmark marks its whole block: a ribbon in the margin beside it.
-        const block = blockOf(r.startContainer);
-        if (block) block.classList.add('mg-bookmarked');
-        S.marks.set(a.id, { range: r, block });
+        // A bookmark marks the page that starts with its words (see captureBookmark).
+        S.marks.set(a.id, { range: r });
         continue;
       }
       S.ranges.set(a.id, r);
@@ -678,7 +862,7 @@
     return Array.from(el.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
   }
 
-  /** Bookmarks whose block is on the current page (paged) or in view (scroll). */
+  /** Bookmarks whose opening words are on the current page (paged) or screen (scroll). */
   function visibleMarks() {
     const out = [];
     if (!S.marks.size) return out;
@@ -686,46 +870,108 @@
     const H = window.innerHeight;
     const inset = insets();
     for (const [id, m] of S.marks) {
-      const rects = m.block ? liveRects(m.block) : Array.from(m.range.getClientRects());
-      const on = rects.some((r) => paged()
-        ? r.right > 1 && r.left < W - 1
-        : r.bottom > inset.top + 8 && r.top < H - inset.bottom - 8);
+      const r = firstRect(m.range);
+      if (!r) continue;
+      const on = paged()
+        ? r.left >= -1 && r.left < W - 1
+        : r.bottom > inset.top && r.top < H - inset.bottom;
       if (on) out.push(id);
     }
     return out;
   }
 
-  /** Anchor for a bookmark at the reading position: the opening words of the first block there. */
-  function captureBookmark() {
-    const pos = currentPosition() || S.position;
-    if (!pos || !S.leaves.length) return JSON.stringify(null);
-    const idx = textIndex();
-    for (let i = Math.max(0, S.leaves.indexOf(leafForLine(pos.line))); i < S.leaves.length; i++) {
-      const el = S.leaves[i];
-      if (!el.textContent.trim()) continue; // images, rules
-      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      let n = walker.nextNode();
-      while (n && !n.data.trim()) n = walker.nextNode();
-      const k = n ? idx.nodes.indexOf(n) : -1;
-      if (k < 0) continue;
-      const start = idx.starts[k] + (n.data.length - n.data.trimStart().length);
-      const whole = document.createRange();
-      whole.selectNodeContents(el);
-      const blockEnd = offsetOf(whole.endContainer, whole.endOffset);
-      let end = Math.min(blockEnd, start + 80);
-      if (end < blockEnd) {
-        const space = idx.text.lastIndexOf(' ', end); // don't cut a word in half
-        if (space > start + 20) end = space;
-      }
-      while (end > start && /\s/.test(idx.text[end - 1])) end--;
-      return JSON.stringify({
-        quote: idx.text.slice(start, end),
-        prefix: idx.text.slice(Math.max(0, start - 32), start),
-        suffix: idx.text.slice(end, end + 32),
-        line: Number(el.dataset.line),
-      });
+  function updateRibbon(on) {
+    if (!on || S.fragmentMode) { ribbon.hidden = true; return; }
+    let textRight;
+    let height;
+    if (paged()) {
+      textRight = px(content.style.left) + px(content.style.width);
+      height = Math.min(44, Math.max(26, Math.round(px(content.style.top) * 0.55)));
+    } else {
+      const r = content.getBoundingClientRect();
+      textRight = r.right - px(getComputedStyle(content).paddingRight);
+      height = insets().top + 36;
     }
-    return JSON.stringify(null);
+    ribbon.style.left = Math.round(textRight + 6) + 'px';
+    ribbon.style.height = height + 'px';
+    ribbon.hidden = false;
+  }
+
+  /** Where the page (paged) or screen (scroll) starts: the text offset of its first word. */
+  function pageStartOffset(idx) {
+    let x;
+    let top;
+    if (paged()) {
+      x = px(content.style.left) + 2;
+      top = px(content.style.top);
+    } else {
+      const r = content.getBoundingClientRect();
+      x = r.left + px(getComputedStyle(content).paddingLeft) + 2;
+      top = readerTop();
+    }
+    const W = window.innerWidth;
+    if (document.caretRangeFromPoint) {
+      for (let dy = 4; dy < 260; dy += 6) {
+        const caret = document.caretRangeFromPoint(x, top + dy);
+        if (!caret || caret.startContainer.nodeType !== 3 || !content.contains(caret.startContainer)) continue;
+        const parent = caret.startContainer.parentElement;
+        if (parent && parent.closest(FIND_SKIP)) continue;
+        const k = idx.nodes.indexOf(caret.startContainer);
+        if (k < 0) continue;
+        let off = idx.starts[k] + caret.startOffset;
+        while (off > 0 && !/\s/.test(idx.text[off - 1])) off--; // back to the start of the word
+        while (off < idx.text.length && /\s/.test(idx.text[off])) off++;
+        if (off >= idx.text.length) continue;
+        const probe = rangeFromOffsets(off, off + 1, idx);
+        const rect = probe && firstRect(probe);
+        if (!rect || rect.top < top - 4) continue; // a line cut off above the page
+        if (paged() && (rect.left < -1 || rect.left >= W - 1)) continue;
+        return off;
+      }
+    }
+    // Fallback: the first text in the first block on the page.
+    const pos = currentPosition() || S.position;
+    if (!pos) return -1;
+    for (let i = Math.max(0, S.leaves.indexOf(leafForLine(pos.line))); i < S.leaves.length; i++) {
+      const walker = document.createTreeWalker(S.leaves[i], NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const k = n.data.trim() ? idx.nodes.indexOf(n) : -1;
+        if (k >= 0) return idx.starts[k] + (n.data.length - n.data.trimStart().length);
+      }
+    }
+    return -1;
+  }
+
+  /** Anchor for the words starting at a text offset, kept within their block. */
+  function anchorAt(start, idx) {
+    const block = blockOf(pointAt(start, idx, true).node);
+    let blockEnd = idx.text.length;
+    if (block) {
+      const whole = document.createRange();
+      whole.selectNodeContents(block);
+      blockEnd = offsetOf(whole.endContainer, whole.endOffset);
+    }
+    let end = Math.min(blockEnd, start + 64);
+    if (end < blockEnd) {
+      const space = idx.text.lastIndexOf(' ', end); // don't cut a word in half
+      if (space > start + 16) end = space;
+    }
+    while (end > start && /\s/.test(idx.text[end - 1])) end--;
+    if (end <= start) return null;
+    return {
+      quote: idx.text.slice(start, end),
+      prefix: idx.text.slice(Math.max(0, start - 32), start),
+      suffix: idx.text.slice(end, end + 32),
+      line: block ? Number(block.dataset.line) : 0,
+    };
+  }
+
+  /** A bookmark marks the page: it is anchored to the first words at the top of the page or screen. */
+  function captureBookmark() {
+    const idx = textIndex();
+    if (!idx.nodes.length) return JSON.stringify(null);
+    const start = pageStartOffset(idx);
+    return JSON.stringify(start < 0 ? null : anchorAt(start, idx));
   }
 
   // ------------------------------------------------------------ find in page
@@ -755,7 +1001,7 @@
 
   const FIND_LIMIT = 1000;
   // Text that is on the page but isn't reading text: KaTeX's hidden MathML, the code Copy button.
-  const FIND_SKIP = '.katex-mathml, .mg-copy, script, style';
+  const FIND_SKIP = '.katex-mathml, .mg-copy, script, style, ' + FURNITURE;
 
   function firstRect(range) {
     return Array.from(range.getClientRects()).find((r) => r.width > 0 || r.height > 0) || null;
@@ -848,7 +1094,7 @@
       // Keep the match in the upper part of the screen: the keyboard may cover the lower half.
       const H = window.innerHeight;
       if (rect.top < readerTop() + 24 || rect.bottom > H * 0.55) {
-        window.scrollTo({ top: window.scrollY + rect.top - H * 0.3, behavior: 'smooth' });
+        window.scrollTo({ top: window.scrollY + rect.top - H * 0.3, behavior: scrollBehavior() });
         setTimeout(updatePosition, 400);
       }
     }
@@ -873,13 +1119,22 @@
 
   function goToAnnotation(id) {
     const mark = S.marks.get(id);
-    if (mark) { goToElement(mark.block || mark.range.startContainer.parentElement, true); return; }
+    if (mark) {
+      const rect = firstRect(mark.range);
+      if (!rect) return;
+      if (paged()) goToPage(pageOfX(rect.left), true);
+      else {
+        window.scrollTo({ top: window.scrollY + rect.top - readerTop() - 4, behavior: scrollBehavior() });
+        setTimeout(updatePosition, 400);
+      }
+      return;
+    }
     const r = S.ranges.get(id);
     if (!r) return;
     const rect = r.getClientRects()[0];
     if (!rect) return;
     if (paged()) goToPage(pageOfX(rect.left), true);
-    else window.scrollTo({ top: window.scrollY + rect.top - window.innerHeight * 0.3, behavior: 'smooth' });
+    else window.scrollTo({ top: window.scrollY + rect.top - window.innerHeight * 0.3, behavior: scrollBehavior() });
     setTimeout(updatePosition, 400);
   }
 
@@ -896,6 +1151,15 @@
       post('copy', { text: code ? code.textContent : '' });
       copy.classList.add('mg-copied');
       setTimeout(() => copy.classList.remove('mg-copied'), 1200);
+      return;
+    }
+
+    if (e.target.closest('.mg-endpage-next')) { post('edge', { dir: 'next' }); return; }
+
+    if (e.target.closest('.mg-tb-more')) {
+      S.metaExpanded = !S.metaExpanded;
+      buildTitleBlock();
+      relayout();
       return;
     }
 
@@ -920,6 +1184,8 @@
       if (x < 0.28) { prevPage(); return; }
       if (x > 0.72) { nextPage(); return; }
     }
+    // Tapping the title block opens Document info (where its fields are shown or hidden).
+    if (e.target.closest('.mg-titleblock')) { post('meta'); return; }
     post('tap');
   });
 
@@ -963,6 +1229,7 @@
     captureSelection,
     captureBookmark,
     clearSelection,
+    setMetaPrefs,
     find,
     findStep,
     clearFind,

@@ -174,11 +174,12 @@
   function frontMatterPlugin(md) {
     md.block.ruler.before('table', 'mg_front_matter', (state, startLine, endLine, silent) => {
       if (startLine !== 0 || state.blkIndent !== 0) return false;
-      if (lineText(state, 0).trim() !== '---') return false;
+      const fence = lineText(state, 0).trim();
+      if (fence !== '---' && fence !== '+++') return false;
       let end = 1;
       for (; end < endLine; end++) {
         const t = lineText(state, end).trim();
-        if (t === '---' || t === '...') break;
+        if (t === fence || (fence === '---' && t === '...')) break;
       }
       if (end >= endLine) return false;
       if (silent) return true;
@@ -188,12 +189,254 @@
       token.map = [0, end + 1];
       token.content = state.getLines(1, end, 0, false);
       state.env.frontMatter = token.content;
-      const title = /^title:\s*["']?(.+?)["']?\s*$/m.exec(token.content);
-      if (title) state.env.title = title[1];
+      state.env.frontMatterFormat = fence === '+++' ? 'toml' : 'yaml';
       state.line = end + 1;
       return true;
     });
     md.renderer.rules.front_matter = () => '';
+  }
+
+  // ------------------------------------------------------------ front matter
+
+  /*
+   * A deliberately small YAML reader for front matter: plain and quoted scalars, flow lists and maps,
+   * block lists (of scalars or maps), one level of nested maps, and | / > block text. No anchors,
+   * tags or type coercion beyond true/false: everything else is text. Lines it can't place are left
+   * out and flagged, so a broken block never stops the document; the raw text is always available.
+   */
+  function parseYAML(text) {
+    const lines = String(text || '').replace(/\t/g, '  ').split(/\r?\n/);
+    const fields = [];
+    let partial = false;
+    const indentOf = (l) => l.length - l.trimStart().length;
+    const blank = (l) => !l.trim() || /^\s*#/.test(l);
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (blank(line)) { i++; continue; }
+      const m = indentOf(line) === 0 && /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^:#\s][^:]*?)\s*:(?:\s+(.*))?$/.exec(line);
+      if (!m) { partial = true; i++; continue; }
+      const key = unquote(m[1]);
+      const rest = stripComment(m[2] || '');
+      i++;
+      // the indented lines that belong to this key
+      const body = [];
+      while (i < lines.length && (blank(lines[i]) || indentOf(lines[i]) > 0 || /^-(\s|$)/.test(lines[i]))) {
+        if (/^-(\s|$)/.test(lines[i]) && rest && !/^[|>]/.test(rest)) break;
+        body.push(lines[i]);
+        i++;
+      }
+      let value;
+      if (/^[|>][+-]?\d*$/.test(rest)) {
+        const kept = body.filter((l, k) => l.trim() || k < body.length - 1);
+        const ind = Math.min(...kept.filter((l) => l.trim()).map(indentOf), 1e9);
+        const raw = kept.map((l) => l.slice(Math.min(ind, indentOf(l) || ind)));
+        value = rest[0] === '|' ? raw.join('\n').trim() : raw.join('\n').replace(/([^\n])\n(?=[^\n])/g, '$1 ').trim();
+      } else if (rest) {
+        // a plain value may run on over indented lines
+        // (a line that looks like a key or list item isn't part of it: flagged instead)
+        const more = body.filter((l) => !blank(l)).map((l) => l.trim());
+        const continues = more.length && !/^["'[{]/.test(rest) && !more.some((l) => /^[:?-](\s|$)|:(\s|$)/.test(l));
+        if (more.length && !continues) partial = true;
+        value = scalarOrFlow(continues ? [rest, ...more].join(' ') : rest);
+      } else {
+        const content = body.filter((l) => !blank(l));
+        if (!content.length) value = '';
+        else if (/^\s*-(\s|$)/.test(content[0])) value = blockList(content);
+        else value = blockMap(content);
+        if (value === undefined) { partial = true; value = content.map((l) => l.trim()).join(' '); }
+      }
+      fields.push({ key, value });
+    }
+    return { fields, partial };
+
+    function blockList(content) {
+      const base = indentOf(content[0]);
+      const items = [];
+      let cur = null;
+      for (const l of content) {
+        const ind = indentOf(l);
+        const item = ind === base && /^\s*-(?:\s+(.*))?$/.exec(l);
+        if (item) {
+          const v = stripComment(item[1] || '');
+          const kv = /^([^:#\s][^:]*?)\s*:\s+(.*)$/.exec(v) || /^([^:#\s][^:]*?)\s*:$/.exec(v);
+          if (kv && !/^["'[{]/.test(v)) { cur = {}; cur[unquote(kv[1])] = kv[2] !== undefined ? scalarOrFlow(stripComment(kv[2])) : ''; items.push(cur); }
+          else { cur = null; items.push(scalarOrFlow(v)); }
+        } else if (cur && ind > base) {
+          const kv = /^\s*([^:#\s][^:]*?)\s*:(?:\s+(.*))?$/.exec(l);
+          if (!kv) return undefined;
+          cur[unquote(kv[1])] = scalarOrFlow(stripComment(kv[2] || ''));
+        } else return undefined;
+      }
+      return items;
+    }
+
+    function blockMap(content) {
+      const base = indentOf(content[0]);
+      const out = {};
+      for (const l of content) {
+        if (indentOf(l) !== base) return undefined;
+        const kv = /^\s*([^:#\s][^:]*?)\s*:(?:\s+(.*))?$/.exec(l);
+        if (!kv) return undefined;
+        out[unquote(kv[1])] = scalarOrFlow(stripComment(kv[2] || ''));
+      }
+      return out;
+    }
+  }
+
+  function stripComment(v) {
+    v = String(v || '').trim();
+    if (/^["']/.test(v)) return v;
+    return v.replace(/\s+#.*$/, '').trim();
+  }
+
+  function unquote(v) {
+    v = String(v).trim();
+    if (v.length >= 2 && v[0] === '"' && v[v.length - 1] === '"') {
+      return v.slice(1, -1).replace(/\\(["\\/nt])/g, (_, c) => ({ n: '\n', t: '\t' }[c] || c));
+    }
+    if (v.length >= 2 && v[0] === "'" && v[v.length - 1] === "'") return v.slice(1, -1).replace(/''/g, "'");
+    return v;
+  }
+
+  function splitFlow(inner) {
+    const parts = [];
+    let depth = 0, quote = '', cur = '';
+    for (const ch of inner) {
+      if (quote) { cur += ch; if (ch === quote) quote = ''; continue; }
+      if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+      if (ch === '[' || ch === '{') depth++;
+      if (ch === ']' || ch === '}') depth--;
+      if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; continue; }
+      cur += ch;
+    }
+    if (cur.trim()) parts.push(cur);
+    return parts.map((x) => x.trim()).filter((x) => x !== '');
+  }
+
+  function scalarOrFlow(v) {
+    v = String(v || '').trim();
+    if (v[0] === '[' && v[v.length - 1] === ']') return splitFlow(v.slice(1, -1)).map(scalarOrFlow);
+    if (v[0] === '{' && v[v.length - 1] === '}') {
+      const out = {};
+      for (const part of splitFlow(v.slice(1, -1))) {
+        const kv = /^([^:]+?)\s*:\s*(.*)$/.exec(part);
+        if (kv) out[unquote(kv[1])] = scalarOrFlow(kv[2]);
+      }
+      return out;
+    }
+    if (/^(true|yes)$/i.test(v)) return true;
+    if (/^(false|no)$/i.test(v)) return false;
+    if (/^(null|~)$/i.test(v)) return '';
+    return unquote(v);
+  }
+
+  /** Hugo's TOML front matter, the common part: key = value pairs. Tables are skipped and flagged. */
+  function parseTOML(text) {
+    const fields = [];
+    let partial = false;
+    let table = '';
+    for (const line of String(text || '').split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t || t[0] === '#') continue;
+      const tbl = /^\[+([^\]]+)\]+$/.exec(t);
+      if (tbl) { table = tbl[1].trim(); partial = true; continue; }
+      const kv = /^("[^"]*"|'[^']*'|[A-Za-z0-9_.-]+)\s*=\s*(.*)$/.exec(t);
+      if (!kv || table) { partial = true; continue; }
+      let v = kv[2].trim();
+      if (!/^["']/.test(v)) v = v.replace(/\s+#.*$/, '');
+      fields.push({ key: unquote(kv[1]), value: scalarOrFlow(v.replace(/^"""|"""$/g, '"')) });
+    }
+    return { fields, partial };
+  }
+
+  // Which keys mean what. Several keys can share a role (tags + categories); the page shows a role once.
+  const META_ROLES = [
+    ['title', ['title']],
+    ['subtitle', ['subtitle']],
+    ['byline', ['author', 'authors', 'creator', 'creators', 'by']],
+    ['date', ['date', 'created', 'published', 'pubdate', 'publishdate', 'created_at', 'date_created', 'creation_date']],
+    ['updated', ['updated', 'modified', 'lastmod', 'last_modified', 'updated_at', 'date_modified', 'last_updated']],
+    ['description', ['description', 'summary', 'abstract', 'excerpt', 'tldr', 'lede', 'lead']],
+    ['tags', ['tags', 'tag', 'keywords', 'categories', 'category', 'topics']],
+    ['status', ['status', 'draft', 'state']],
+    ['source', ['url', 'source', 'link', 'canonical', 'canonical_url', 'canonicalurl', 'original', 'source_url']],
+    ['lang', ['lang', 'language', 'locale']],
+    ['dir', ['dir', 'direction']],
+    ['aliases', ['aliases', 'alias']],
+  ];
+  const ROLE_OF = new Map();
+  for (const [role, keys] of META_ROLES) for (const k of keys) ROLE_OF.set(k, role);
+  /** Shown on the page (and offered as a page option) only for these roles; the rest are info only. */
+  const PAGE_ROLES = ['title', 'subtitle', 'byline', 'date', 'updated', 'description', 'tags', 'status', 'source'];
+
+  function displayText(v) {
+    if (v === true) return 'Yes';
+    if (v === false) return 'No';
+    if (Array.isArray(v)) return v.map(displayText).filter(Boolean).join(', ');
+    if (v && typeof v === 'object') {
+      const name = v.name || v.title || v.value || v.text;
+      if (name) return displayText(name);
+      return Object.entries(v).map(([k, x]) => `${k}: ${displayText(x)}`).join('; ');
+    }
+    return String(v == null ? '' : v);
+  }
+
+  function listOf(v) {
+    if (Array.isArray(v)) return v.map(displayText).map((x) => x.trim()).filter(Boolean);
+    const t = displayText(v).trim();
+    return t ? [t] : [];
+  }
+
+  function labelFor(key) {
+    const k = key.replace(/[_-]+/g, ' ').trim();
+    return k.charAt(0).toUpperCase() + k.slice(1);
+  }
+
+  /**
+   * Front matter → { format, raw, partial, fields: [{ key, id, role, label, text, page }], lang, dir }.
+   * `id` is what a reader's show/hide choice is stored under: the role for known fields, so the choice
+   * carries over to documents that spell it differently, else `field:<key>`.
+   */
+  function describeFrontMatter(raw, format) {
+    if (raw == null) return null;
+    const parsed = format === 'toml' ? parseTOML(raw) : parseYAML(raw);
+    const fields = [];
+    let lang = null, dir = null;
+    for (const f of parsed.fields) {
+      const lower = f.key.toLowerCase();
+      const role = ROLE_OF.get(lower) || null;
+      if (role === 'status' && lower === 'draft') {
+        if (f.value !== true && !/^(true|yes)$/i.test(String(f.value))) {
+          fields.push({ key: f.key, id: 'status', role: null, label: 'Draft', text: 'No', page: false });
+          continue;
+        }
+      }
+      const text = role === 'status' && lower === 'draft' ? 'Draft' : displayText(f.value);
+      if (role === 'lang' && !lang && /^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*$/.test(text)) lang = text.replace(/_/g, '-');
+      if (role === 'dir' && !dir && /^(rtl|ltr|auto)$/i.test(text)) dir = text.toLowerCase();
+      fields.push({
+        key: f.key,
+        id: role || 'field:' + lower,
+        role,
+        label: labelFor(f.key),
+        text,
+        items: role === 'byline' || role === 'tags' || role === 'aliases' ? splitItems(role, lower, f.value) : undefined,
+        page: !role || PAGE_ROLES.includes(role),
+      });
+    }
+    return { format, raw, partial: parsed.partial, fields, lang, dir };
+  }
+
+  function splitItems(role, key, v) {
+    let items = listOf(v);
+    if (!Array.isArray(v) && items.length === 1) {
+      const t = items[0];
+      if (role === 'tags') items = t.split(t.includes(',') ? /\s*,\s*/ : /\s+/);
+      else if (role === 'byline' && /,|;|\s(and|&)\s/.test(t)) items = t.split(/\s*(?:,|;|\s+and\s+|\s+&\s+)\s*/);
+    }
+    if (role === 'tags') items = items.map((t) => t.replace(/^#/, ''));
+    return items.filter(Boolean);
   }
 
   function mathPlugin(md, opts) {
@@ -703,6 +946,7 @@
     for (const t of tokens) if (t.type === 'inline' && t.map && t.children) t.children.mgLine = t.map[0];
     const html = md.renderer.render(tokens, md.options, env);
     const firstH1 = env.headings.find((h) => h.level === 1);
+    const meta = describeFrontMatter(env.frontMatter, env.frontMatterFormat);
     return {
       html,
       flavour,
@@ -713,9 +957,15 @@
       reasons: detected.reasons,
       repairs: env.repairs.sort((a, b) => a.line - b.line),
       headings: env.headings,
-      title: env.title || (firstH1 ? firstH1.text : null),
+      title: metaTitle(meta) || (firstH1 ? firstH1.text : null),
+      meta,
     };
   }
 
-  root.MargarinePlugins = { render, detectFlavour, buildFileIndex, slugify, resolveRelative, lookupPath, FLAVOURS, FLAVOUR_NAMES };
+  function metaTitle(meta) {
+    const f = meta && meta.fields.find((x) => x.role === 'title' && x.text.trim());
+    return f ? f.text.trim() : null;
+  }
+
+  root.MargarinePlugins = { render, describeFrontMatter, detectFlavour, buildFileIndex, slugify, resolveRelative, lookupPath, FLAVOURS, FLAVOUR_NAMES };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -3,7 +3,7 @@
 Press and hold on a word, then drag the handles to select a passage. A bar appears at the bottom of the screen:
 
 - Tap a **colour** to highlight the selection.
-- Tap **Note** to highlight it and write a note.
+- Tap **Add note** to highlight it and write a note.
 
 Try it on this sentence: *the best time to mark a passage is the moment it surprises you.*
 
