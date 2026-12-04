@@ -731,9 +731,7 @@ struct FolderReaderView: View {
     private func annotation(with id: UUID) -> Annotation? {
         if let match = annotations.first(where: { $0.id == id }) { return match }
         let descriptor = FetchDescriptor<Annotation>(predicate: #Predicate { $0.id == id })
-        let fetched = try? context.fetch(descriptor).first
-        if fetched != nil { print("[reader] annotation \(id) was missing from the in-memory list") }
-        return fetched
+        return try? context.fetch(descriptor).first
     }
 
     // MARK: Flavour

@@ -1237,8 +1237,6 @@
     goToFragment,
     goToAnnotation,
     goToPosition: (p) => restorePosition(p),
-    nextPage,
-    prevPage,
     showFragment,
     position: () => JSON.stringify(S.position),
   };

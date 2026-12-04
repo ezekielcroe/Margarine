@@ -42,7 +42,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    LabeledContent("Version", value: version)
+                    LabeledContent("Version", value: Bundle.main.displayVersion)
                 } header: {
                     Text("About")
                 } footer: {
@@ -62,12 +62,5 @@ struct SettingsView: View {
     private var readingSummary: String {
         let settings = store.settings
         return "\(settings.theme.label) · \(settings.font.label) · \(Int(settings.size)) pt"
-    }
-
-    private var version: String {
-        let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "\(short) (\(build))"
     }
 }

@@ -283,7 +283,7 @@ nonisolated enum MarkdownOutline {
     static func headings(in text: String) -> [Heading] {
         let lines = sourceLines(text)
         var out: [Heading] = []
-        var i = frontMatterEnd(lines) ?? 0
+        var i = FrontMatter.end(of: lines) ?? 0
         var fence: (char: Character, count: Int)?
         var paragraphStart: Int?
 
@@ -354,11 +354,6 @@ nonisolated enum MarkdownOutline {
         return text.split(separator: "\n", omittingEmptySubsequences: false).map { line in
             line.last == "\r" ? line.dropLast() : line
         }
-    }
-
-    /// The line after closing front matter, if the file starts with it (matches the reader's rule).
-    private static func frontMatterEnd(_ lines: [Substring]) -> Int? {
-        FrontMatter.end(of: lines)
     }
 
     private static func setextLevel(_ body: Substring) -> Int? {

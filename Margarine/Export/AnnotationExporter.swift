@@ -2,6 +2,15 @@ import Foundation
 import SwiftData
 import UIKit
 
+extension Bundle {
+    /// "1.0 (3)": the marketing version and build number, as Settings and exports show them.
+    var displayVersion: String {
+        let version = infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        return "\(version) (\(build))"
+    }
+}
+
 enum ExportFormat {
     case markdown, json
 
@@ -66,7 +75,7 @@ enum AnnotationExporter {
 
         return AnnotationExport(
             exportedAt: Date(),
-            app: AnnotationExport.App(name: "Margarine", version: appVersion),
+            app: AnnotationExport.App(name: "Margarine", version: Bundle.main.displayVersion),
             scope: scope,
             folder: AnnotationExport.Folder(id: folder.id, name: folder.name),
             documents: documents
@@ -102,10 +111,4 @@ enum AnnotationExporter {
         top.present(controller, animated: true)
     }
 
-    private static var appVersion: String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "\(version) (\(build))"
-    }
 }
