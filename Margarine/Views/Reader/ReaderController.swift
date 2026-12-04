@@ -326,6 +326,9 @@ final class ReaderSchemeHandler: NSObject, WKURLSchemeHandler {
         return map
     }()
 
+    /// Requests being read, by identity. A task WebKit stops is removed, and must never be answered.
+    private var running: [ObjectIdentifier: any WKURLSchemeTask] = [:]
+
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url else { return fail(task) }
         let fileURL: URL?
@@ -337,7 +340,23 @@ final class ReaderSchemeHandler: NSObject, WKURLSchemeHandler {
         default:
             fileURL = nil
         }
-        guard let fileURL, let data = try? DocumentLoader.readData(at: fileURL) else { return fail(task) }
+        guard let fileURL else { return fail(task) }
+        // Off the main thread: an image still in iCloud downloads first, and that must not freeze the app.
+        let id = ObjectIdentifier(task)
+        running[id] = task
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let data = try? DocumentLoader.readData(at: fileURL)
+            await self?.finish(id, url: url, fileURL: fileURL, data: data)
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+        running[ObjectIdentifier(task)] = nil
+    }
+
+    private func finish(_ id: ObjectIdentifier, url: URL, fileURL: URL, data: Data?) {
+        guard let task = running.removeValue(forKey: id) else { return } // stopped meanwhile
+        guard let data else { return fail(task) }
         let mime = UTType(filenameExtension: fileURL.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                                        headerFields: ["Content-Type": mime, "Content-Length": String(data.count)])!
@@ -345,8 +364,6 @@ final class ReaderSchemeHandler: NSObject, WKURLSchemeHandler {
         task.didReceive(data)
         task.didFinish()
     }
-
-    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
 
     private func fail(_ task: any WKURLSchemeTask) {
         task.didFailWithError(URLError(.fileDoesNotExist))
