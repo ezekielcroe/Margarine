@@ -1,0 +1,21 @@
+# Welcome to Margarine
+
+Margarine is a reader for Markdown. Point it at a folder and it reads every Markdown file inside, including subfolders, like chapters in a book. It never changes your files.
+
+This folder is a short tour. Swipe or tap through it the way you would read anything else.
+
+## Getting around
+
+- **Next and previous.** The arrows at the bottom move between files in this folder, in order. In page mode, turning past the last page takes you to the next file.
+- **Files.** The folder button at the top lists every file. Search it to jump straight to one.
+- **Contents.** The list button shows this document’s headings.
+- **Hide the controls.** Tap the middle of the page. Tap again to bring them back.
+
+> [!TIP]
+> On an unfolded iPhone Duo, the Files, Contents and Highlights buttons open a panel on the left half of the screen, so the text sits on the right page. Fold the phone and Margarine keeps your place.
+
+## Your files stay yours
+
+Margarine only reads. Highlights and notes live inside the app, and you can export them as a separate file. Nothing is written back to your folder.
+
+Next: [how to read in scroll or page mode](02%20Reading/01%20Scroll%20or%20pages.md).

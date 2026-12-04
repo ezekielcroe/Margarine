@@ -1,0 +1,107 @@
+import Foundation
+
+/// One entry in a folder's tree. `id` is the path relative to the folder root.
+nonisolated struct DocNode: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let isFolder: Bool
+    var children: [DocNode]?
+
+    var title: String { isFolder ? name : FolderScanner.title(forFileName: name) }
+}
+
+nonisolated struct FolderTree: Sendable {
+    var nodes: [DocNode]
+    /// Markdown documents in reading order (depth-first, natural sort).
+    var documents: [String]
+    /// Images and other non-Markdown files that documents may reference.
+    var assets: [String]
+    var hasObsidian: Bool
+
+    var allPaths: [String] { documents + assets }
+}
+
+/// Scans a folder (and its subfolders) for Markdown documents. Read-only.
+nonisolated enum FolderScanner {
+    static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
+    static let assetExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "avif", "bmp", "tif", "tiff"]
+    private static let skippedFolders: Set<String> = ["node_modules", "__pycache__"]
+    private static let leadingNames: Set<String> = ["readme", "index", "_index", "home"]
+    private static let maxDocuments = 10_000
+
+    static func isMarkdown(_ name: String) -> Bool {
+        markdownExtensions.contains((name as NSString).pathExtension.lowercased())
+    }
+
+    static func title(forFileName name: String) -> String {
+        isMarkdown(name) ? (name as NSString).deletingPathExtension : name
+    }
+
+    static func scan(root: URL) -> FolderTree {
+        let fm = FileManager.default
+        var documents: [String] = []
+        var assets: [String] = []
+
+        func rank(_ name: String) -> Int {
+            leadingNames.contains((name as NSString).deletingPathExtension.lowercased()) ? 0 : 1
+        }
+
+        func walk(_ url: URL, rel: String, depth: Int) -> [DocNode] {
+            guard depth < 16, documents.count < maxDocuments,
+                  let items = try? fm.contentsOfDirectory(
+                      at: url, includingPropertiesForKeys: [.isDirectoryKey],
+                      options: [.skipsHiddenFiles, .skipsPackageDescendants])
+            else { return [] }
+
+            let sorted = items.sorted { a, b in
+                let ra = rank(a.lastPathComponent), rb = rank(b.lastPathComponent)
+                if ra != rb { return ra < rb }
+                return a.lastPathComponent.localizedStandardCompare(b.lastPathComponent) == .orderedAscending
+            }
+
+            var nodes: [DocNode] = []
+            for item in sorted {
+                let name = item.lastPathComponent
+                let path = rel.isEmpty ? name : "\(rel)/\(name)"
+                let isDirectory = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                if isDirectory {
+                    if skippedFolders.contains(name.lowercased()) { continue }
+                    let children = walk(item, rel: path, depth: depth + 1)
+                    if !children.isEmpty {
+                        nodes.append(DocNode(id: path, name: name, isFolder: true, children: children))
+                    }
+                } else if isMarkdown(name) {
+                    documents.append(path)
+                    nodes.append(DocNode(id: path, name: name, isFolder: false, children: nil))
+                } else if assetExtensions.contains((name as NSString).pathExtension.lowercased()) {
+                    assets.append(path)
+                }
+            }
+            return nodes
+        }
+
+        let nodes = walk(root, rel: "", depth: 0)
+        let hasObsidian = fm.fileExists(atPath: root.appending(path: ".obsidian").path(percentEncoded: false))
+        return FolderTree(nodes: nodes, documents: documents, assets: assets, hasObsidian: hasObsidian)
+    }
+}
+
+/// Reads files with file coordination, which also pulls down iCloud files that aren't local yet.
+nonisolated enum DocumentLoader {
+    static func readData(at url: URL) throws -> Data {
+        var coordinationError: NSError?
+        var result: Result<Data, Error> = .failure(CocoaError(.fileReadUnknown))
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [.withoutChanges], error: &coordinationError) { readURL in
+            result = Result { try Data(contentsOf: readURL) }
+        }
+        if let coordinationError { throw coordinationError }
+        return try result.get()
+    }
+
+    static func readText(at url: URL) throws -> String {
+        let data = try readData(at: url)
+        if let text = String(data: data, encoding: .utf8) { return text }
+        if let text = String(data: data, encoding: .utf16) { return text }
+        return String(decoding: data, as: UTF8.self)
+    }
+}

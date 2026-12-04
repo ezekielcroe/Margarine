@@ -1,0 +1,116 @@
+import Foundation
+import SwiftData
+
+/// A folder the user added to the Library. Margarine only ever reads from it.
+@Model
+final class LibraryFolder {
+    var id: UUID = UUID()
+    var name: String = ""
+    /// Security-scoped bookmark to the folder. `nil` for the built-in sample folder.
+    var bookmark: Data?
+    var isSample: Bool = false
+    var addedAt: Date = Date()
+    var lastOpenedAt: Date?
+    var lastDocumentPath: String?
+    /// Flavour override for every document in the folder (`nil` = detect automatically).
+    var flavourOverride: String?
+
+    init(name: String, bookmark: Data?, isSample: Bool = false) {
+        self.name = name
+        self.bookmark = bookmark
+        self.isSample = isSample
+    }
+}
+
+/// Per-document reading state, keyed by folder + path relative to the folder root.
+@Model
+final class DocumentState {
+    @Attribute(.unique) var key: String = ""
+    var folderID: UUID = UUID()
+    var path: String = ""
+    /// Source line of the block the reader was at (-1 = never opened).
+    var line: Int = -1
+    /// How far into that block (0...1).
+    var frac: Double = 0
+    var progress: Double = 0
+    var finished: Bool = false
+    var lastOpenedAt: Date?
+    var flavourOverride: String?
+    var repairsEnabled: Bool = true
+
+    init(folderID: UUID, path: String) {
+        self.key = DocumentState.key(folderID: folderID, path: path)
+        self.folderID = folderID
+        self.path = path
+    }
+
+    static func key(folderID: UUID, path: String) -> String { "\(folderID.uuidString)|\(path)" }
+
+    var position: ReaderPosition? {
+        line >= 0 ? ReaderPosition(line: line, frac: frac) : nil
+    }
+}
+
+/// A highlight (optionally with a note) or bookmark. Anchored by quote + context, never by
+/// offsets, so it survives the file being edited elsewhere.
+@Model
+final class Annotation {
+    var id: UUID = UUID()
+    var folderID: UUID = UUID()
+    var path: String = ""
+    var kind: String = "highlight"
+    var color: String = "yellow"
+    var quote: String = ""
+    var prefix: String = ""
+    var suffix: String = ""
+    var line: Int = 0
+    var note: String = ""
+    var createdAt: Date = Date()
+    var modifiedAt: Date = Date()
+
+    init(folderID: UUID, path: String, color: String, anchor: SelectionAnchor) {
+        self.folderID = folderID
+        self.path = path
+        self.color = color
+        self.quote = anchor.quote
+        self.prefix = anchor.prefix
+        self.suffix = anchor.suffix
+        self.line = anchor.line
+    }
+
+    var isBookmark: Bool { kind == "bookmark" }
+
+    var dto: AnnotationDTO {
+        AnnotationDTO(id: id.uuidString, kind: kind, color: color, quote: quote, prefix: prefix, suffix: suffix, line: line, note: note)
+    }
+}
+
+// MARK: - Values shared with the reader page
+
+nonisolated struct ReaderPosition: Codable, Equatable, Sendable {
+    var line: Int
+    var frac: Double
+}
+
+nonisolated struct SelectionAnchor: Codable, Sendable {
+    var quote: String
+    var prefix: String
+    var suffix: String
+    var line: Int
+}
+
+nonisolated struct AnnotationDTO: Codable, Sendable {
+    var id: String
+    var kind: String
+    var color: String
+    var quote: String
+    var prefix: String
+    var suffix: String
+    var line: Int
+    var note: String
+}
+
+enum HighlightColor: String, CaseIterable, Identifiable {
+    case yellow, green, blue, pink
+    var id: String { rawValue }
+}
