@@ -53,8 +53,9 @@ final class MargarineWebView: WKWebView {
     weak var controller: ReaderController?
     private var reportedInsets: InsetsPayload?
 
-    /// The main reader hides the status bar while the controls are hidden. Text is always laid out as if
-    /// the bar were hidden, so showing the controls (and the bar, over the text) never reflows the page.
+    /// The main reader (not the expanded view of a block). It hides the status bar while the controls
+    /// are hidden; text is always laid out as if the bar were hidden, so showing the controls (and the
+    /// bar, over the text) never reflows the page. It is also the only one that can highlight.
     var immersive = false
 
     /// Safe areas seen while the status bar was hidden, keyed by window size, so they can be used while
@@ -140,7 +141,8 @@ final class MargarineWebView: WKWebView {
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
-        guard controller != nil else { return }
+        // Only the main reader can highlight; the expanded view of a table or code block can't.
+        guard controller != nil, immersive else { return }
         let highlight = UIAction(title: "Highlight", image: UIImage(systemName: "highlighter")) { [weak self] _ in
             self?.controller?.onEvent?(.menuHighlight(withNote: false))
         }
