@@ -37,8 +37,10 @@ import Foundation
     check(read(Array("café ✓".utf8)) == "café ✓", "UTF-8")
     check(read([0xEF, 0xBB, 0xBF] + Array("hi".utf8)).hasSuffix("hi"), "UTF-8 with a byte-order mark")
     check(read([0xFF, 0xFE, 0x68, 0x00, 0x69, 0x00]) == "hi", "UTF-16 with a byte-order mark")
-    knownBug(read([0x63, 0x61, 0x66, 0xE9]) == "café", "Latin-1 / Windows-1252 text: \(read([0x63, 0x61, 0x66, 0xE9]))")
-    knownBug(read([0x93, 0x51, 0x94]) == "“Q”", "Windows-1252 curly quotes")
+    check(read([0x63, 0x61, 0x66, 0xE9]) == "café", "Latin-1 / Windows-1252 text: \(read([0x63, 0x61, 0x66, 0xE9]))")
+    check(read([0x93, 0x51, 0x94]) == "“Q”", "Windows-1252 curly quotes")
+    check(read([0x68, 0x00, 0xE9, 0x00]) == "hé", "UTF-16 without a byte-order mark")
+    check(read([0x00, 0x68, 0x00, 0xE9]) == "hé", "UTF-16 big-endian without a byte-order mark")
 
     // The folder boundary for margarine://folder/ requests
     let inside = FolderAccess.file(atRelativePath: "/sub/x.markdown", in: root)
