@@ -58,6 +58,12 @@ struct AnnotationsList: View {
                 }
             }
             .listStyle(.insetGrouped)
+            // Closing the sheet mid-rename keeps what was typed, as leaving the field does.
+            .onDisappear {
+                if let id = renamingID, let annotation = annotations.first(where: { $0.id == id }) {
+                    commitRename(annotation)
+                }
+            }
             .confirmationDialog(
                 pendingDelete.map { "Delete \($0.isBookmark ? "bookmark" : "highlight") “\(AnnotationsList.excerpt($0))”?" } ?? "",
                 isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
