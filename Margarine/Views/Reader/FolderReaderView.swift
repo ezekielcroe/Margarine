@@ -116,6 +116,7 @@ struct FolderReaderView: View {
         .onChange(of: store.settings.theme) { _, _ in store.activeReaderScheme = readerScheme }
         .onDisappear {
             store.activeReaderScheme = nil
+            save()
             session.close()
         }
         .onChange(of: store.settings) { _, _ in pushSettings() }
@@ -124,7 +125,12 @@ struct FolderReaderView: View {
         .onChange(of: store.documentPrefs.showFrontMatterTitles) { _, _ in Task { await loadTitlesIfWanted() } }
         .onChange(of: colorScheme) { _, _ in pushSettings() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await refreshFolder() } }
+            switch phase {
+            case .active: Task { await refreshFolder() }
+            // Leaving the app may be the last chance: save the reading position now, not on autosave.
+            case .background: save()
+            default: break
+            }
         }
     }
 
