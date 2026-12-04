@@ -25,6 +25,7 @@ var failures = 0
 
 runExportTests()
 runFolderTests()
+runSettingsTests()
 
 print(failures == 0 ? "swift: all passed" : "swift: \(failures) failed")
 exit(failures == 0 ? 0 : 1)

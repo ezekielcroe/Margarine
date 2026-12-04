@@ -109,16 +109,6 @@ struct DocumentDisplayPrefs: Codable, Equatable {
     /// The Files list shows each file's front-matter title under its name.
     var showFrontMatterTitles = false
 
-    init() {}
-
-    // Tolerant decoding, so adding a preference later never resets the others.
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        showTitleBlock = try c.decodeIfPresent(Bool.self, forKey: .showTitleBlock) ?? true
-        fieldVisibility = try c.decodeIfPresent([String: Bool].self, forKey: .fieldVisibility) ?? [:]
-        showFrontMatterTitles = try c.decodeIfPresent(Bool.self, forKey: .showFrontMatterTitles) ?? false
-    }
-
     func isShown(_ field: DocumentMeta.Field) -> Bool {
         field.page && (fieldVisibility[field.id] ?? (field.role != nil))
     }
@@ -175,15 +165,12 @@ final class SettingsStore {
     var effectiveScheme: ColorScheme? { activeReaderScheme ?? appearance.colorScheme }
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: Self.key),
-           let decoded = try? JSONDecoder().decode(ReaderSettings.self, from: data) {
-            settings = decoded
-        } else {
-            settings = ReaderSettings()
-        }
+        // Lenient, so a setting added in a later version never resets the others.
+        settings = UserDefaults.standard.data(forKey: Self.key)
+            .map { LenientDecoding.decode($0, over: ReaderSettings()) } ?? ReaderSettings()
         appearance = UserDefaults.standard.string(forKey: Self.appearanceKey).flatMap(Appearance.init(rawValue:)) ?? .system
         documentPrefs = UserDefaults.standard.data(forKey: Self.documentKey)
-            .flatMap { try? JSONDecoder().decode(DocumentDisplayPrefs.self, from: $0) } ?? DocumentDisplayPrefs()
+            .map { LenientDecoding.decode($0, over: DocumentDisplayPrefs()) } ?? DocumentDisplayPrefs()
     }
 
     private func save() {

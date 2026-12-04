@@ -17,6 +17,7 @@ xcrun swiftc -swift-version 6 -o "$build/tests" \
   "$app/Models/FrontMatter.swift" \
   "$app/Folder/FolderScanner.swift" \
   "$app/Folder/FolderAccess.swift" \
+  "$app/Models/LenientDecoding.swift" \
   Tests/swift/*.swift
 "$build/tests" || result=1
 
