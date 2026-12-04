@@ -353,13 +353,7 @@ final class ReaderSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     private func folderFile(for url: URL) -> URL? {
-        guard let root = folderRoot?.standardizedFileURL else { return nil }
-        let relative = url.path(percentEncoded: false).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !relative.isEmpty else { return nil }
-        let candidate = root.appending(path: relative).standardizedFileURL
-        // Never serve anything outside the folder the user chose.
-        let rootPath = root.path(percentEncoded: false)
-        guard candidate.path(percentEncoded: false).hasPrefix(rootPath.hasSuffix("/") ? rootPath : rootPath + "/") else { return nil }
-        return candidate
+        guard let root = folderRoot else { return nil }
+        return FolderAccess.file(atRelativePath: url.path(percentEncoded: false), in: root)
     }
 }
