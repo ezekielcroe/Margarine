@@ -30,6 +30,7 @@ final class FolderSession {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
+        close() // when trying again: each start of folder access needs its own stop
         do {
             let url = try resolveRoot()
             rootURL = url
