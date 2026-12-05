@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @Environment(\.modelContext) private var context
     @Environment(SettingsStore.self) private var store
+    @Environment(DeepLinkRouter.self) private var router
     @Query(sort: \LibraryFolder.addedAt)
     private var folders: [LibraryFolder]
 
@@ -97,11 +98,33 @@ struct LibraryView: View {
                 Text(failure.message)
             }
         }
+        .onChange(of: router.incoming) { _, _ in resolveIncomingLink() }
         .task {
             if !tourRemoved { _ = sampleFolder() }
+            Annotation.retirePointNotes(in: context)
+            resolveIncomingLink()
             // Load a reader page ahead of time, once the Library is on screen, so the first folder opens quickly.
             ReaderPagePool.shared.prepare(after: .milliseconds(400))
         }
+    }
+
+    /// Opens the folder a link points to; its reader then goes to the place. A folder removed and
+    /// added again has a new ID, so the folder's name is tried when the ID isn't found.
+    private func resolveIncomingLink() {
+        guard var link = router.incoming else { return }
+        router.incoming = nil
+        let folder = folders.first(where: { $0.id == link.folderID })
+            ?? folders.first(where: { $0.name == link.folderName && !$0.isSample })
+            ?? (link.folderName == FolderAccess.sampleFolderName ? folders.first(where: \.isSample) : nil)
+        guard let folder else {
+            failure = Failure(title: "Folder not in your Library",
+                              message: "This link is to “\(link.folderName ?? "a folder")”, which isn’t in your Library on this iPhone. Add the folder, then open the link again.")
+            return
+        }
+        link.folderID = folder.id
+        showSettings = false
+        router.pending = link
+        if path.last?.id != folder.id { path = [folder] }
     }
 
     /// The welcome tour's folder, added to the Library if it isn't there.

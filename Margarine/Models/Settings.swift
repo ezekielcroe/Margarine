@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Observation
 
 struct ReaderSettings: Codable, Equatable {
@@ -16,8 +17,10 @@ struct ReaderSettings: Codable, Equatable {
         }
     }
 
+    /// The system's own designs, then the reading fonts iOS ships to every app.
     enum Font: String, Codable, CaseIterable, Identifiable {
         case serif, sans, rounded, mono
+        case charter, athelas, palatino, georgia, seravek, avenir, verdana
         var id: String { rawValue }
         var label: String {
             switch self {
@@ -25,15 +28,40 @@ struct ReaderSettings: Codable, Equatable {
             case .sans: "Sans"
             case .rounded: "Rounded"
             case .mono: "Mono"
+            case .charter: "Charter"
+            case .athelas: "Athelas"
+            case .palatino: "Palatino"
+            case .georgia: "Georgia"
+            case .seravek: "Seravek"
+            case .avenir: "Avenir Next"
+            case .verdana: "Verdana"
             }
         }
+
+        /// The installed family, for the fonts that aren't a system design.
+        var familyName: String? {
+            switch self {
+            case .serif, .sans, .rounded, .mono: nil
+            case .avenir: "Avenir Next"
+            default: label
+            }
+        }
+
+        var isSystemDesign: Bool { familyName == nil }
+
         var design: SwiftUI.Font.Design {
             switch self {
-            case .serif: .serif
-            case .sans: .default
+            case .serif, .charter, .athelas, .palatino, .georgia: .serif
             case .rounded: .rounded
             case .mono: .monospaced
+            default: .default
             }
+        }
+
+        /// The font itself at a size, for previews in menus and swatches.
+        func preview(size: CGFloat, weight: SwiftUI.Font.Weight = .regular) -> SwiftUI.Font {
+            if let familyName { return .custom(familyName, fixedSize: size).weight(weight) }
+            return .system(size: size, weight: weight, design: design)
         }
     }
 
@@ -52,15 +80,37 @@ struct ReaderSettings: Codable, Equatable {
     var justify: Bool = false
     var mode: Mode = .scroll
     var spread: Bool = true
+    /// Paragraph numbers in the margin.
+    var paragraphNumbers: Bool = false
+    /// First-line indents instead of space between paragraphs.
+    var indents: Bool = false
+    /// Text size follows the system's Larger Text setting (Dynamic Type) instead of `size`.
+    var followSystemSize: Bool = false
+    /// A font the reader added (`FontLibrary`); overrides `font` while it is installed.
+    var userFontID: String?
 
     func resolvedTheme(_ scheme: ColorScheme) -> Theme {
         theme == .system ? (scheme == .dark ? .dark : .light) : theme
     }
 
-    func payload(_ scheme: ColorScheme) -> ReaderSettingsPayload {
+    /// The body text size at the system's text size setting: 19 pt at the default, as Dynamic Type
+    /// scales body text.
+    static func systemSize(for typeSize: DynamicTypeSize) -> Double {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
+        return Double(UIFontMetrics(forTextStyle: .body).scaledValue(for: 19, compatibleWith: traits)).rounded()
+    }
+
+    func effectiveSize(_ typeSize: DynamicTypeSize) -> Double {
+        followSystemSize ? min(48, max(14, Self.systemSize(for: typeSize))) : size
+    }
+
+    func payload(_ scheme: ColorScheme, contrast: Bool = false, typeSize: DynamicTypeSize = .large,
+                 fontFace: FontFacePayload? = nil) -> ReaderSettingsPayload {
         ReaderSettingsPayload(
-            theme: resolvedTheme(scheme).rawValue, font: font.rawValue, size: size,
-            lineHeight: lineHeight, measure: measure, justify: justify, mode: mode.rawValue, spread: spread
+            theme: resolvedTheme(scheme).rawValue, font: fontFace == nil ? font.rawValue : "user",
+            size: effectiveSize(typeSize), lineHeight: lineHeight, measure: measure, justify: justify,
+            mode: mode.rawValue, spread: spread, paragraphNumbers: paragraphNumbers, indents: indents,
+            contrast: contrast, lang: Locale.preferredLanguages.first ?? "en", fontFace: fontFace
         )
     }
 }
@@ -74,6 +124,24 @@ nonisolated struct ReaderSettingsPayload: Encodable, Sendable {
     var justify: Bool
     var mode: String
     var spread: Bool
+    var paragraphNumbers: Bool
+    var indents: Bool
+    /// Increase Contrast is on.
+    var contrast: Bool
+    /// The reader's language, for hyphenation when a document doesn't name its own.
+    var lang: String
+    var fontFace: FontFacePayload?
+}
+
+/// A font the reader added, as the page loads it: files served from `margarine://app/fonts/`.
+nonisolated struct FontFacePayload: Encodable, Equatable, Sendable {
+    struct File: Encodable, Equatable, Sendable {
+        var file: String
+        var weight: Int
+        var italic: Bool
+    }
+    var id: String
+    var files: [File]
 }
 
 extension ReaderSettings.Theme {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// App settings, from the Library. The reader's own Aa panel covers the same reading options with
 /// the page in view; this is the place to find them without a document open, plus the appearance of
@@ -43,6 +44,8 @@ struct SettingsView: View {
                     Text("Shows the title from each file’s front matter under its file name. Margarine reads the start of every downloaded file in the folder to find them.")
                 }
 
+                AutoExportSection()
+
                 Section {
                     Button("Show Welcome Tour", systemImage: "book.closed") { onShowTour() }
                 } footer: {
@@ -69,6 +72,44 @@ struct SettingsView: View {
 
     private var readingSummary: String {
         let settings = store.settings
-        return "\(settings.theme.label) · \(settings.font.label) · \(Int(settings.size)) pt"
+        let size = settings.followSystemSize ? "System size" : "\(Int(settings.size)) pt"
+        return "\(settings.theme.label) · \(settings.fontLabel) · \(size)"
+    }
+}
+
+/// Settings for keeping an up-to-date Markdown export of each folder's annotations in a chosen folder.
+private struct AutoExportSection: View {
+    @State private var choosing = false
+    @State private var failure: String?
+    private var auto: AutoExport { AutoExport.shared }
+
+    var body: some View {
+        @Bindable var auto = auto
+        Section {
+            Toggle("Export automatically", isOn: $auto.enabled)
+            if auto.enabled {
+                Button { choosing = true } label: {
+                    LabeledContent("Export folder", value: auto.destinationName ?? "Choose…")
+                }
+                if let error = auto.lastError {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+            }
+        } header: {
+            Text("Annotations")
+        } footer: {
+            Text("Keeps a Markdown file of each folder’s highlights and notes in a folder you choose, such as an Obsidian vault, updated a moment after every change. Margarine replaces the file each time, so edits made to it elsewhere are lost.")
+        }
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
+            guard case .success(let url) = result else { return }
+            do { try auto.setDestination(url) } catch { failure = "Margarine couldn’t get permission to write to that folder." }
+        }
+        .alert("Couldn’t use that folder", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(failure ?? "")
+        }
     }
 }

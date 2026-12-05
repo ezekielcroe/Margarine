@@ -33,7 +33,7 @@ struct AnnotationsList: View {
             List {
                 let attached = annotations.filter { !unattached.contains($0.id) }
                 let bookmarks = attached.filter(\.isBookmark)
-                let highlights = attached.filter { !$0.isBookmark }
+                let highlights = attached.filter(\.isHighlight)
                 let lost = annotations.filter { unattached.contains($0.id) }
                 if !bookmarks.isEmpty {
                     Section("Bookmarks") {
@@ -65,18 +65,16 @@ struct AnnotationsList: View {
                 }
             }
             .confirmationDialog(
-                pendingDelete.map { "Delete \($0.isBookmark ? "bookmark" : "highlight") “\(AnnotationsList.excerpt($0))”?" } ?? "",
+                pendingDelete.map { "Delete \($0.noun.lowercased()) “\(AnnotationsList.excerpt($0))”?" } ?? "",
                 isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
                 titleVisibility: .visible,
                 presenting: pendingDelete
             ) { annotation in
-                Button(annotation.isBookmark ? "Delete bookmark" : "Delete highlight", role: .destructive) {
+                Button("Delete \(annotation.noun.lowercased())", role: .destructive) {
                     onDelete(annotation)
                 }
             } message: { annotation in
-                Text(annotation.isBookmark || annotation.note.isEmpty
-                     ? "This can’t be undone."
-                     : "Its note is deleted too. This can’t be undone.")
+                Text(annotation.deleteMessage)
             }
         }
     }
@@ -177,7 +175,18 @@ struct AnnotationsList: View {
                         .foregroundStyle(Color.secondary)
                         .lineLimit(3)
                 }
+                tagLine(annotation)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func tagLine(_ annotation: Annotation) -> some View {
+        if !annotation.tags.isEmpty {
+            Text(Tags.format(annotation.tags))
+                .font(.caption)
+                .foregroundStyle(Color.accentColor)
+                .lineLimit(1)
         }
     }
 
@@ -208,10 +217,14 @@ extension HighlightColor {
     var label: String { rawValue.capitalized }
 }
 
-/// Export highlights from the current document or the whole folder, as Markdown or JSON.
+/// Export highlights from the current document or the whole folder (Markdown, JSON or Web
+/// Annotation), choose how Markdown is grouped, or import an earlier JSON export.
 struct ExportMenu: View {
     let hasDocumentAnnotations: Bool
     let onExport: (AnnotationExport.Scope, ExportFormat) -> Void
+    let onImport: () -> Void
+
+    @AppStorage("exportGrouping") private var grouping: AnnotationExport.Grouping = .heading
 
     var body: some View {
         Menu {
@@ -221,6 +234,21 @@ struct ExportMenu: View {
             .disabled(!hasDocumentAnnotations)
             Section("Whole Folder") {
                 formatButtons(.folder)
+            }
+            Section {
+                Picker(selection: $grouping) {
+                    ForEach(AnnotationExport.Grouping.allCases, id: \.self) { Text($0.label).tag($0) }
+                } label: {
+                    Text("Group Markdown")
+                    Text(grouping.label)
+                    Image(systemName: "list.bullet.indent")
+                }
+                .pickerStyle(.menu)
+                Button { onImport() } label: {
+                    Text("Import…")
+                    Text("From a JSON export")
+                    Image(systemName: "square.and.arrow.down")
+                }
             }
         } label: {
             Label("Export", systemImage: "square.and.arrow.up")
@@ -237,8 +265,13 @@ struct ExportMenu: View {
         }
         Button { onExport(scope, .json) } label: {
             Text("JSON")
-            Text("Every detail, for backup")
+            Text("Every detail, for backup and import")
             Image(systemName: "curlybraces")
+        }
+        Button { onExport(scope, .webAnnotation) } label: {
+            Text("Web Annotation")
+            Text("W3C standard JSON, for other tools")
+            Image(systemName: "globe")
         }
     }
 }
@@ -249,6 +282,14 @@ struct HighlightBar: View {
     let onNote: () -> Void
 
     var body: some View {
+        // Words where they fit; icons alone on a narrow screen (the Duo's cover).
+        ViewThatFits(in: .horizontal) {
+            bar(labelled: true)
+            bar(labelled: false)
+        }
+    }
+
+    private func bar(labelled: Bool) -> some View {
         HStack(spacing: 0) {
             ForEach(HighlightColor.allCases) { color in
                 Button { onColor(color) } label: {
@@ -258,16 +299,30 @@ struct HighlightBar: View {
                 }
                 .accessibilityLabel("Highlight \(color.label)")
             }
-            Divider().frame(height: 24).padding(.horizontal, 8)
-            Button(action: onNote) {
-                Label("Add note", systemImage: "note.text.badge.plus")
-                    .font(.subheadline.weight(.medium))
-                    .frame(minHeight: 44)
-            }
+            Divider().frame(height: 24).padding(.horizontal, 6)
+            action("Add note", systemImage: "note.text.badge.plus", labelled: labelled, perform: onNote)
+                .accessibilityHint("Highlights the selection and adds a note to it")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 2)
         .glassEffect(.regular, in: .capsule)
+        .fixedSize()
+    }
+
+    private func action(_ title: String, systemImage: String, labelled: Bool, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Group {
+                if labelled {
+                    Label(title, systemImage: systemImage).padding(.horizontal, 6)
+                } else {
+                    Image(systemName: systemImage).frame(width: 44)
+                }
+            }
+            .font(.subheadline.weight(.medium))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
     }
 }
 
@@ -280,6 +335,7 @@ struct AnnotationEditor: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var confirmDelete = false
+    @State private var tagText = ""
     @FocusState private var noteFocused: Bool
 
     var body: some View {
@@ -287,11 +343,10 @@ struct AnnotationEditor: View {
             Form {
                 Section {
                     Text(annotation.quote)
-                        .font(.body)
                         .padding(.vertical, 4)
-                        .listRowBackground(annotation.isBookmark
-                            ? nil
-                            : (HighlightColor(rawValue: annotation.color)?.swatch ?? .yellow).opacity(0.18))
+                        .listRowBackground(annotation.isHighlight
+                            ? (HighlightColor(rawValue: annotation.color)?.swatch ?? .yellow).opacity(0.18)
+                            : nil)
                 }
                 if annotation.isBookmark {
                     Section("Label") {
@@ -301,6 +356,18 @@ struct AnnotationEditor: View {
                     }
                 } else {
                     highlightSections
+                }
+                if !annotation.isBookmark {
+                    Section {
+                        TextField("#theme, follow-up", text: $tagText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .onSubmit(commitTags)
+                    } header: {
+                        Text("Tags")
+                    } footer: {
+                        Text("Separate tags with commas. Exports can group by tag.")
+                    }
                 }
                 Section {
                     Button("Delete \(noun.lowercased())", role: .destructive) { confirmDelete = true }
@@ -319,16 +386,23 @@ struct AnnotationEditor: View {
                 Text(deleteMessage)
             }
         }
-        .onAppear { if focusNote { noteFocused = true } }
-        .onDisappear(perform: onSave)
+        .onAppear {
+            tagText = annotation.tags.joined(separator: ", ")
+            if focusNote { noteFocused = true }
+        }
+        .onDisappear {
+            commitTags()
+            onSave()
+        }
     }
 
-    private var noun: String { annotation.isBookmark ? "Bookmark" : "Highlight" }
+    private var noun: String { annotation.noun }
 
-    private var deleteMessage: String {
-        annotation.isBookmark || annotation.note.isEmpty
-            ? "This can’t be undone."
-            : "Its note is deleted too. This can’t be undone."
+    private var deleteMessage: String { annotation.deleteMessage }
+
+    private func commitTags() {
+        let tags = Tags.parse(tagText)
+        if tags != annotation.tags { annotation.tags = tags }
     }
 
     @ViewBuilder
@@ -357,5 +431,14 @@ struct AnnotationEditor: View {
                 .lineLimit(3...10)
                 .focused($noteFocused)
         }
+    }
+}
+
+extension Annotation {
+    /// "Bookmark" or "Highlight", for titles and confirmations.
+    var noun: String { isBookmark ? "Bookmark" : "Highlight" }
+
+    var deleteMessage: String {
+        isHighlight && !note.isEmpty ? "Its note is deleted too. This can’t be undone." : "This can’t be undone."
     }
 }

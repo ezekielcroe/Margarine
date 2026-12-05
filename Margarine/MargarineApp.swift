@@ -4,6 +4,7 @@ import SwiftData
 @main
 struct MargarineApp: App {
     @State private var settings = SettingsStore()
+    @State private var router = DeepLinkRouter()
     @State private var splashVisible = true
 
     var body: some Scene {
@@ -11,6 +12,8 @@ struct MargarineApp: App {
             ZStack {
                 LibraryView()
                     .environment(settings)
+                    .environment(router)
+                    .onOpenURL { router.handle($0) }
                     .preferredColorScheme(settings.effectiveScheme)
                 if splashVisible {
                     SplashView()

@@ -1,9 +1,12 @@
 import Foundation
 import Observation
 
+/// A place to come back to after following a link, a footnote, a search result or a contents entry.
 struct BackEntry: Equatable {
     var path: String
     var position: ReaderPosition?
+    /// Where it was, for the Back button: "Heading · ¶12".
+    var label: String?
 }
 
 /// An open folder: its access scope, its tree, and where the reader is within it.

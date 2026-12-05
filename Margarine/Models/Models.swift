@@ -53,8 +53,8 @@ final class DocumentState {
     }
 }
 
-/// A highlight (optionally with a note) or bookmark. Anchored by quote + context, never by
-/// offsets, so it survives the file being edited elsewhere.
+/// A highlight (optionally with a note) or a bookmark. Anchored by quote + context, never by offsets,
+/// so it survives the file being edited elsewhere.
 @Model
 final class Annotation {
     var id: UUID = UUID()
@@ -69,6 +69,11 @@ final class Annotation {
     var note: String = ""
     var createdAt: Date = Date()
     var modifiedAt: Date = Date()
+    /// The reader's own tags, without "#".
+    var tags: [String] = []
+    /// The paragraph number of its place under its heading (the reader's "¶12"), as last seen when
+    /// the document was shown. 0 when unknown.
+    var paragraph: Int = 0
 
     init(folderID: UUID, path: String, color: String, anchor: SelectionAnchor) {
         self.folderID = folderID
@@ -81,6 +86,19 @@ final class Annotation {
     }
 
     var isBookmark: Bool { kind == "bookmark" }
+    var isHighlight: Bool { !isBookmark }
+
+    /// Margarine briefly had "pinned notes" (kind "note"). Any still stored become bookmarks labelled
+    /// with the note, which is what they were closest to: a marked place with words attached.
+    static func retirePointNotes(in context: ModelContext) {
+        let descriptor = FetchDescriptor<Annotation>(predicate: #Predicate { $0.kind == "note" })
+        guard let notes = try? context.fetch(descriptor), !notes.isEmpty else { return }
+        for note in notes {
+            note.kind = "bookmark"
+            note.color = "yellow"
+        }
+        try? context.save()
+    }
 
     var dto: AnnotationDTO {
         AnnotationDTO(id: id.uuidString, kind: kind, color: color, quote: quote, prefix: prefix, suffix: suffix, line: line, note: note)
@@ -115,4 +133,19 @@ nonisolated struct AnnotationDTO: Codable, Sendable {
 enum HighlightColor: String, CaseIterable, Identifiable {
     case yellow, green, blue, pink
     var id: String { rawValue }
+}
+
+/// Tags typed as "#theme, follow up" → ["theme", "follow-up"]: no "#", no spaces, no repeats.
+enum Tags {
+    static func parse(_ text: String) -> [String] {
+        var out: [String] = []
+        for raw in text.split(whereSeparator: { $0 == "," || $0 == "\n" || $0 == "#" }) {
+            let tag = raw.trimmingCharacters(in: .whitespaces)
+                .split(whereSeparator: \.isWhitespace).joined(separator: "-")
+            if !tag.isEmpty, !out.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) { out.append(tag) }
+        }
+        return out
+    }
+
+    static func format(_ tags: [String]) -> String { tags.map { "#\($0)" }.joined(separator: " ") }
 }

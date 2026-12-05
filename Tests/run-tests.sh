@@ -14,6 +14,8 @@ build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
 xcrun swiftc -swift-version 6 -o "$build/tests" \
   "$app/Export/AnnotationExport.swift" \
+  "$app/Folder/DeepLink.swift" \
+  "$app/Folder/FolderSearch.swift" \
   "$app/Models/FrontMatter.swift" \
   "$app/Folder/FolderScanner.swift" \
   "$app/Folder/FolderAccess.swift" \

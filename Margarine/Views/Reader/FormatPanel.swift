@@ -1,11 +1,12 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Reading settings
 
 /// The five reading themes as swatches, each showing its own text colour.
 struct ThemePicker: View {
     @Binding var theme: ReaderSettings.Theme
-    var font: ReaderSettings.Font
+    var font: SwiftUI.Font
 
     var body: some View {
         HStack(spacing: 4) {
@@ -21,7 +22,7 @@ struct ThemePicker: View {
                             .frame(width: 44, height: 44)
                             .overlay {
                                 Text("Aa")
-                                    .font(.system(size: 15, weight: .medium, design: font.design))
+                                    .font(font)
                                     .foregroundStyle(option == .system ? Color.primary : option.foreground)
                             }
                             .overlay(Circle().strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.3),
@@ -49,16 +50,27 @@ struct ReadingOptionsForm: View {
         @Bindable var store = store
         Form {
             Section("Theme") {
-                ThemePicker(theme: $store.settings.theme, font: store.settings.font)
+                ThemePicker(theme: $store.settings.theme, font: store.settings.previewFont(size: 15, weight: .medium))
                     .padding(.vertical, 4)
             }
-            Section("Text") {
-                Picker("Font", selection: $store.settings.font) {
-                    ForEach(ReaderSettings.Font.allCases) { Text($0.label).tag($0) }
+            Section {
+                NavigationLink {
+                    FontsView()
+                } label: {
+                    LabeledContent("Font", value: store.settings.fontLabel)
                 }
-                Stepper(value: $store.settings.size, in: 14...30, step: 1) {
-                    LabeledContent("Size", value: "\(Int(store.settings.size)) pt")
+                Toggle("Use system text size", isOn: $store.settings.followSystemSize)
+                if !store.settings.followSystemSize {
+                    Stepper(value: $store.settings.size, in: 14...30, step: 1) {
+                        LabeledContent("Size", value: "\(Int(store.settings.size)) pt")
+                    }
                 }
+            } header: {
+                Text("Text")
+            } footer: {
+                Text(store.settings.followSystemSize
+                     ? "Text follows Larger Text in the iPhone’s Accessibility settings."
+                     : "Turn on to follow Larger Text in the iPhone’s Accessibility settings.")
             }
             ReadingLayoutRows()
         }
@@ -67,7 +79,20 @@ struct ReadingOptionsForm: View {
 
 /// Spacing, measure and layout: shared by the Format panel and Settings.
 private struct ReadingLayoutRows: View {
+    /// What fits on the open page; nil in Settings, where no page is open.
+    var lineFit: LineFit?
+
     @Environment(SettingsStore.self) private var store
+
+    /// The line length is a most: on a page narrower than that, lines fill the page and the slider has
+    /// no effect above what fits. Says so, so a slider that seems to do nothing isn't a mystery.
+    private var screenLimit: String? {
+        guard let lineFit, lineFit.characters < Int(store.settings.measure) else { return nil }
+        let fits = "about \(lineFit.characters) characters"
+        return lineFit.columns > 1
+            ? "Each page here fits \(fits) a line. Turn off two pages, or use smaller text, for longer lines."
+            : "This screen fits \(fits) a line at this size."
+    }
 
     var body: some View {
         @Bindable var store = store
@@ -86,11 +111,32 @@ private struct ReadingLayoutRows: View {
             }
             VStack(alignment: .leading) {
                 LabeledContent("Line length", value: "\(Int(store.settings.measure)) characters")
-                Slider(value: $store.settings.measure, in: 40...100, step: 2)
+                Slider(value: $store.settings.measure, in: 30...100, step: 2)
                     .accessibilityLabel("Line length")
+                    .accessibilityHint(screenLimit ?? "")
+                if let screenLimit {
+                    Text(screenLimit)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
             }
-            Toggle("Justify text", isOn: $store.settings.justify)
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Justify text", isOn: $store.settings.justify)
+                if store.settings.justify, lineFit?.ragged == true {
+                    Text("Lines on this page are too short to justify well, so they’re left ragged. Justified text returns on wider pages or with smaller text.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Picker("Paragraphs", selection: $store.settings.indents) {
+                Text("Spaced").tag(false)
+                Text("Indented").tag(true)
+            }
+            Toggle("Paragraph numbers", isOn: $store.settings.paragraphNumbers)
         }
+        .animation(.default, value: screenLimit)
+        .animation(.default, value: lineFit?.ragged)
         Section {
             Toggle("Title block", isOn: $store.documentPrefs.showTitleBlock)
         } header: {
@@ -109,11 +155,14 @@ struct FormatPanel: View {
 
     /// The document's Markdown flavour, e.g. "GFM · 1 fix"; nil before a document has rendered.
     var flavour: String?
+    /// What fits on the open page, for the line length row.
+    var lineFit: LineFit?
     var onFlavour: () -> Void = {}
 
     @Environment(SettingsStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var brightness: Double = 0.5
+    @State private var showFonts = false
 
     var body: some View {
         @Bindable var store = store
@@ -140,9 +189,9 @@ struct FormatPanel: View {
                                     .frame(maxWidth: .infinity, minHeight: 44)
                                     .contentShape(Rectangle())
                             }
-                            .disabled(store.settings.size <= 14)
+                            .disabled(store.settings.followSystemSize || store.settings.size <= 14)
                             .accessibilityLabel("Smaller text")
-                            Text("\(Int(store.settings.size))")
+                            Text(store.settings.followSystemSize ? "Auto" : "\(Int(store.settings.size))")
                                 .font(.subheadline.monospacedDigit())
                                 .foregroundStyle(.secondary)
                                 .frame(minWidth: 28)
@@ -152,34 +201,27 @@ struct FormatPanel: View {
                                     .frame(maxWidth: .infinity, minHeight: 44)
                                     .contentShape(Rectangle())
                             }
-                            .disabled(store.settings.size >= 30)
+                            .disabled(store.settings.followSystemSize || store.settings.size >= 30)
                             .accessibilityLabel("Larger text")
                         }
                         .buttonStyle(.borderless)
                         .background(Color.primary.opacity(0.06), in: Capsule())
                         .accessibilityElement(children: .contain)
-                        .accessibilityValue("\(Int(store.settings.size)) points")
+                        .accessibilityValue(store.settings.followSystemSize ? "Follows system text size" : "\(Int(store.settings.size)) points")
 
-                        Menu {
-                            Picker("Font", selection: $store.settings.font) {
-                                ForEach(ReaderSettings.Font.allCases) { font in
-                                    Text(font.label).font(.system(.body, design: font.design)).tag(font)
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(store.settings.font.label)
-                                    .font(.system(.body, design: store.settings.font.design))
-                                Image(systemName: "chevron.up.chevron.down").font(.caption)
-                            }
-                            .foregroundStyle(Color.primary)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(Color.primary.opacity(0.06), in: Capsule())
+                        Button { showFonts = true } label: {
+                            Text(store.settings.fontLabel)
+                                .font(store.settings.previewFont(size: 17))
+                                .lineLimit(1)
+                                .foregroundStyle(Color.primary)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
                         }
-                        .accessibilityLabel("Font: \(store.settings.font.label)")
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Font: \(store.settings.fontLabel)")
                     }
 
-                    ThemePicker(theme: $store.settings.theme, font: store.settings.font)
+                    ThemePicker(theme: $store.settings.theme, font: store.settings.previewFont(size: 15, weight: .medium))
                         .padding(.vertical, 2)
                 }
                 .listRowSeparator(.hidden)
@@ -203,9 +245,10 @@ struct FormatPanel: View {
                     }
                 }
 
-                ReadingLayoutRows()
+                ReadingLayoutRows(lineFit: lineFit)
             }
             .contentMargins(.top, 0, for: .scrollContent)
+            .navigationDestination(isPresented: $showFonts) { FontsView() }
             .navigationTitle("Format")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -235,4 +278,92 @@ enum ScreenBrightness {
     static var current: Double? { screen.map { Double($0.brightness) } }
 
     static func set(_ value: Double) { screen?.brightness = CGFloat(min(1, max(0, value))) }
+}
+
+// MARK: - Fonts
+
+extension ReaderSettings {
+    /// The font in use: an added one while it is installed, else the chosen built-in.
+    var userFont: FontLibrary.Family? { FontLibrary.shared.family(id: userFontID) }
+
+    var fontLabel: String { userFont?.name ?? font.label }
+
+    func previewFont(size: CGFloat, weight: SwiftUI.Font.Weight = .regular) -> SwiftUI.Font {
+        if let userFont { return .custom(userFont.previewName, fixedSize: size).weight(weight) }
+        return font.preview(size: size, weight: weight)
+    }
+}
+
+/// Every font, each shown in itself, plus the reader's own: add from Files, swipe to remove.
+struct FontsView: View {
+    @Environment(SettingsStore.self) private var store
+    @State private var importing = false
+    @State private var failure: String?
+    private var library: FontLibrary { FontLibrary.shared }
+
+    var body: some View {
+        List {
+            Section("Built in") {
+                ForEach(ReaderSettings.Font.allCases) { font in
+                    row(font.label, font: font.preview(size: 19), selected: store.settings.userFont == nil && store.settings.font == font) {
+                        store.settings.userFontID = nil
+                        store.settings.font = font
+                    }
+                }
+            }
+            Section {
+                ForEach(library.families) { family in
+                    row(family.name, font: .custom(family.previewName, fixedSize: 19),
+                        detail: family.faces.count == 1 ? "1 style" : "\(family.faces.count) styles",
+                        selected: store.settings.userFontID == family.id) {
+                        store.settings.userFontID = family.id
+                    }
+                    .swipeActions {
+                        Button("Remove", systemImage: "trash", role: .destructive) { remove(family) }
+                    }
+                }
+                Button("Add Fonts…", systemImage: "plus") { importing = true }
+            } header: {
+                Text("Your fonts")
+            } footer: {
+                Text("Add .ttf or .otf files from Files, such as OpenDyslexic, Atkinson Hyperlegible or a font you bought. Add a family’s bold and italic files too, so emphasis looks right.")
+            }
+        }
+        .navigationTitle("Font")
+        .navigationBarTitleDisplayMode(.inline)
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.font], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            do {
+                let added = try library.add(urls)
+                if let first = added.first { store.settings.userFontID = first.id }
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+        .alert("Couldn’t add the font", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(failure ?? "")
+        }
+    }
+
+    private func row(_ name: String, font: SwiftUI.Font, detail: String? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).font(font).foregroundStyle(Color.primary)
+                    if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                if selected { Image(systemName: "checkmark").foregroundStyle(Color.accentColor).fontWeight(.semibold) }
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func remove(_ family: FontLibrary.Family) {
+        if store.settings.userFontID == family.id { store.settings.userFontID = nil }
+        library.remove(family)
+    }
 }

@@ -4,6 +4,18 @@
 <dict>
 	<!-- Merged with the keys Xcode generates from the build settings. The launch screen shows the
 	     logo and name on the logo's own cream until the app's splash view takes over. -->
+	<!-- margarine://open?… links to a place in a document (DeepLink.swift). -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.zhizhengyeo.Margarine.open</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>margarine</string>
+			</array>
+		</dict>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

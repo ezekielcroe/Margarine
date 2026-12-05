@@ -8,12 +8,15 @@ struct ReaderWebView: UIViewRepresentable {
     var scrollEnabled: Bool = true
     /// The main reader: lays text out for the status bar being hidden (see `MargarineWebView.immersive`).
     var immersive: Bool = false
+    /// Offers Highlight and Add Note when text is selected (not the split view's second page).
+    var annotates: Bool = true
 
     func makeUIView(context: Context) -> MargarineWebView {
         // The main reader takes the page loaded ahead of time, if there is one (see ReaderPagePool).
         if immersive, let spare = ReaderPagePool.shared.take() {
             controller.schemeHandler = spare.schemeHandler
             spare.webView.controller = controller
+            spare.webView.annotates = annotates
             spare.webView.navigationDelegate = controller
             apply(to: spare.webView)
             controller.attach(spare.webView)
@@ -24,6 +27,7 @@ struct ReaderWebView: UIViewRepresentable {
         let webView = Self.makeWebView(schemeHandler: controller.schemeHandler, messages: messages)
         webView.controller = controller
         webView.immersive = immersive
+        webView.annotates = annotates
         webView.navigationDelegate = controller
         apply(to: webView)
         controller.attach(webView)
@@ -74,6 +78,7 @@ final class MargarineWebView: WKWebView {
     /// are hidden; text is always laid out as if the bar were hidden, so showing the controls (and the
     /// bar, over the text) never reflows the page. It is also the only one that can highlight.
     var immersive = false
+    var annotates = true
 
     /// Safe areas seen while the status bar was hidden, keyed by window size, so they can be used while
     /// the bar is showing.
@@ -132,12 +137,14 @@ final class MargarineWebView: WKWebView {
         controller.call("setInsets", payload)
     }
 
-    /// Before the bar has been hidden at this size: on a large screen (the Duo's inner screen) a side
-    /// inset is only the status strip, which goes away with the bar. Small screens keep theirs (an
-    /// iPhone's camera in landscape, the Duo cover's camera), and the cache corrects any wrong guess.
+    /// Before the bar has been hidden at this size: on a large screen (the Duo's inner screen) the top
+    /// and side insets are only the status strip, which goes away with the bar. It runs down the side
+    /// in landscape and across the top in portrait. Only the home indicator stays. Small screens keep
+    /// theirs (an iPhone's camera, the Duo cover's camera), and the cache corrects any wrong guess.
     private static func estimateHiddenBar(_ safe: UIEdgeInsets, size: CGSize) -> UIEdgeInsets {
         guard min(size.width, size.height) >= 500 else { return safe }
         var hidden = safe
+        hidden.top = 0
         hidden.left = 0
         hidden.right = 0
         return hidden
@@ -159,7 +166,7 @@ final class MargarineWebView: WKWebView {
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
         // Only the main reader can highlight; the expanded view of a table or code block can't.
-        guard controller != nil, immersive else { return }
+        guard controller != nil, immersive, annotates else { return }
         let highlight = UIAction(title: "Highlight", image: UIImage(systemName: "highlighter")) { [weak self] _ in
             self?.controller?.onEvent?(.menuHighlight(withNote: false))
         }
