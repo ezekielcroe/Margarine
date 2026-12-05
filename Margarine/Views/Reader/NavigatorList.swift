@@ -11,6 +11,9 @@ struct NavigatorList: View {
     var subtitles: [String: String] = [:]
     /// Titles that aren't file names: books' chapters.
     var titles: [String: String] = [:]
+    /// In the side panel there is no navigation bar of its own: `.searchable` would put the field in
+    /// the reader's bar, across the page. The panel gets a field above the list instead.
+    var inlineSearch = false
     let onSelect: (String) -> Void
 
     @State private var query = ""
@@ -53,7 +56,38 @@ struct NavigatorList: View {
             }
         }
         .listStyle(.sidebar)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a file")
+        .modifier(FileSearch(query: $query, inline: inlineSearch))
+    }
+}
+
+private struct FileSearch: ViewModifier {
+    @Binding var query: String
+    let inline: Bool
+
+    func body(content: Content) -> some View {
+        if inline {
+            content.safeAreaInset(edge: .top, spacing: 0) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Find a file", text: $query)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Clear")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color(.tertiarySystemFill), in: .capsule)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+            }
+        } else {
+            content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a file")
+        }
     }
 }
 

@@ -8,6 +8,8 @@ struct ReaderWebView: UIViewRepresentable {
     var scrollEnabled: Bool = true
     /// The main reader: lays text out for the status bar being hidden (see `MargarineWebView.immersive`).
     var immersive: Bool = false
+    /// The reader's controls, and with them the status bar, are hidden (see `MargarineWebView.barHidden`).
+    var barHidden: Bool = true
     /// Offers Highlight and Add Note when text is selected (not the split view's second page).
     var annotates: Bool = true
 
@@ -17,6 +19,7 @@ struct ReaderWebView: UIViewRepresentable {
             controller.schemeHandler = spare.schemeHandler
             spare.webView.controller = controller
             spare.webView.annotates = annotates
+            spare.webView.barHidden = barHidden
             spare.webView.navigationDelegate = controller
             apply(to: spare.webView)
             controller.attach(spare.webView)
@@ -28,6 +31,7 @@ struct ReaderWebView: UIViewRepresentable {
         webView.controller = controller
         webView.immersive = immersive
         webView.annotates = annotates
+        webView.barHidden = barHidden
         webView.navigationDelegate = controller
         apply(to: webView)
         controller.attach(webView)
@@ -55,13 +59,15 @@ struct ReaderWebView: UIViewRepresentable {
 
     func updateUIView(_ webView: MargarineWebView, context: Context) {
         apply(to: webView)
+        webView.barHidden = barHidden
     }
 
-    private func apply(to webView: WKWebView) {
+    private func apply(to webView: MargarineWebView) {
         webView.backgroundColor = background
         webView.scrollView.backgroundColor = background
         webView.scrollView.isScrollEnabled = scrollEnabled
         webView.scrollView.bounces = scrollEnabled
+        webView.turnsPages = immersive && !scrollEnabled
     }
 
     static func dismantleUIView(_ webView: MargarineWebView, coordinator: ()) {
@@ -79,6 +85,59 @@ final class MargarineWebView: WKWebView {
     /// bar, over the text) never reflows the page. It is also the only one that can highlight.
     var immersive = false
     var annotates = true
+
+    /// Whether the reader wants the status bar hidden. SwiftUI sets this before it asks UIKit to show
+    /// or hide the bar, so it is right even while UIKit is still changing the safe area, when the
+    /// status bar manager may not have caught up yet (on a device, the safe area could already include
+    /// a bar that the manager still reported hidden, and the text reflowed around it).
+    var barHidden = true {
+        didSet {
+            guard barHidden != oldValue else { return }
+            // While the bar animates, the safe area can be either one: keep to what was measured
+            // before, and measure again once it has settled.
+            settleTimer?.invalidate()
+            settleTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.settleTimer = nil
+                    self?.reportInsets()
+                }
+            }
+            reportInsets()
+        }
+    }
+    private var settleTimer: Timer?
+
+    /// Pages turn with sideways swipes. iOS's swipe-anywhere-to-go-back would take a fast swipe to
+    /// the previous page and leave the reader for the Library, so it is off while pages turn. Back
+    /// stays on the Back button and the swipe from the screen's edge.
+    var turnsPages = false {
+        didSet { if turnsPages != oldValue { updateBackSwipe() } }
+    }
+    private weak var backSwipe: UIGestureRecognizer?
+    /// Readers turning pages on screen (the main page and split view's second): the gesture comes
+    /// back only when none is left.
+    private static var pageTurners: Set<ObjectIdentifier> = []
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateBackSwipe()
+    }
+
+    private func updateBackSwipe() {
+        let id = ObjectIdentifier(self)
+        if window != nil && turnsPages { Self.pageTurners.insert(id) } else { Self.pageTurners.remove(id) }
+        if backSwipe == nil, window != nil {
+            var responder: UIResponder? = self
+            while let next = responder?.next {
+                if let controller = next as? UIViewController, let navigation = controller.navigationController {
+                    backSwipe = navigation.interactiveContentPopGestureRecognizer
+                    break
+                }
+                responder = next
+            }
+        }
+        backSwipe?.isEnabled = Self.pageTurners.isEmpty
+    }
 
     /// Safe areas seen while the status bar was hidden, keyed by window size, so they can be used while
     /// the bar is showing.
@@ -109,7 +168,10 @@ final class MargarineWebView: WKWebView {
 
         if immersive {
             let key = "\(Int(size.width))x\(Int(size.height))"
-            if window.windowScene?.statusBarManager?.isStatusBarHidden == true {
+            let systemHidden = window.windowScene?.statusBarManager?.isStatusBarHidden == true
+            if barHidden && systemHidden, settleTimer != nil, let known = Self.hiddenBarSafeAreas[key] {
+                safe = known // the bar is still going: what it leaves behind is known already
+            } else if barHidden && systemHidden {
                 Self.hiddenBarSafeAreas[key] = safe
             } else {
                 safe = Self.hiddenBarSafeAreas[key] ?? Self.estimateHiddenBar(safe, size: size)

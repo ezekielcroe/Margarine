@@ -65,6 +65,8 @@ struct FolderReaderView: View {
     @State private var unattachedIDs: Set<UUID> = []
     @State private var docState: DocumentState?
     @State private var renderedAt = Date.distantPast
+    /// Counts calls to `open`: a read that finishes after a later one started is dropped.
+    @State private var openCount = 0
     @State private var toast: String?
     @State private var isWide = false
     @State private var findActive = false
@@ -147,7 +149,8 @@ struct FolderReaderView: View {
                         background: theme.background,
                         scrollEnabled: store.settings.mode == .scroll,
                         headings: second.controller.info?.headings ?? [],
-                        marks: secondMarks(second)
+                        marks: secondMarks(second),
+                        barHidden: !chromeVisible
                     ) { line in
                         second.controller.call("goToLine", line)
                     } onGoToAnnotation: { mark in
@@ -205,7 +208,8 @@ struct FolderReaderView: View {
                 controller: reader,
                 background: UIColor(theme.background),
                 scrollEnabled: store.settings.mode == .scroll,
-                immersive: true
+                immersive: true,
+                barHidden: !chromeVisible
             )
             .ignoresSafeArea()
 
@@ -443,7 +447,8 @@ struct FolderReaderView: View {
                 currentPath: session.currentPath,
                 states: documentStates(),
                 subtitles: store.documentPrefs.showFrontMatterTitles ? session.frontMatterTitles : [:],
-                titles: session.tree?.titles ?? [:]
+                titles: session.tree?.titles ?? [:],
+                inlineSearch: !dismissOnSelect
             ) { path in
                 if dismissOnSelect { sheet = nil }
                 guard path != session.currentPath else { return }
@@ -643,14 +648,27 @@ struct FolderReaderView: View {
         .accessibilityHint("Copies a citation for this place")
     }
 
+    /// Back to where a link, note or bookmark was followed from; × forgets those places.
     private var backPill: some View {
-        Button { goBack() } label: {
-            Label(backLabel, systemImage: "arrow.uturn.backward")
-                .font(.subheadline.weight(.medium))
-                .lineLimit(1)
-                .padding(.horizontal, 16)
-                .frame(minHeight: 44)
+        HStack(spacing: 0) {
+            Button { goBack() } label: {
+                Label(backLabel, systemImage: "arrow.uturn.backward")
+                    .lineLimit(1)
+                    .padding(.leading, 16)
+                    .padding(.trailing, 12)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            Divider().frame(height: 20)
+            Button { forgetJumps() } label: {
+                Image(systemName: "xmark")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Dismiss")
+            .accessibilityHint("Forgets the place to go back to")
         }
+        .font(.subheadline.weight(.medium))
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .capsule)
         .padding(.horizontal, 24)
@@ -954,18 +972,22 @@ struct FolderReaderView: View {
     private func open(_ path: String, position: ReaderPosition? = nil, atEnd: Bool = false,
                       fragment: String? = nil, fromStart: Bool = false, pushBack: Bool = false) async {
         if pushBack { recordJump() }
+        openCount += 1
+        let thisOpen = openCount
         var path = path
         if session.isUnopenedBook(path) {
             // A book still in iCloud: download it, list its chapters and open the first.
             showToast("Downloading “\(session.title(for: path))”…")
             path = await session.downloadBook(path)
             search.invalidate()
+            guard thisOpen == openCount else { return }
             if let tree = session.tree {
                 reader.call("setFolder", FolderPayload(files: tree.allPaths, signals: .init(obsidian: tree.hasObsidian)))
             }
         }
         do {
             let text = try await session.read(path)
+            guard thisOpen == openCount else { return } // another document was asked for meanwhile
             let state = documentState(for: path)
             state.lastOpenedAt = .now
             if folder.lastDocumentPath != path { folder.lastDocumentTitle = nil }
@@ -993,6 +1015,7 @@ struct FolderReaderView: View {
             ))
             save()
         } catch {
+            guard thisOpen == openCount else { return }
             showToast("Couldn’t open “\(session.title(for: path))”. Make sure it’s downloaded, then try again.")
         }
     }
@@ -1089,6 +1112,12 @@ struct FolderReaderView: View {
         }
     }
 
+    /// The reader is staying here: the pill goes, and so does the bar's ↩ button.
+    private func forgetJumps() {
+        session.backStack.removeAll()
+        backPillVisible = false
+    }
+
     private func goBack() {
         guard let entry = session.backStack.popLast() else { return }
         backPillVisible = false
@@ -1170,8 +1199,11 @@ struct FolderReaderView: View {
 
     private func openSecond(_ path: String, position: ReaderPosition? = nil, atEnd: Bool = false,
                             fragment: String? = nil, in pane: SecondReader) async {
+        pane.opens += 1
+        let thisOpen = pane.opens
         do {
             let text = try await session.read(path)
+            guard thisOpen == pane.opens else { return }
             let state = documentState(for: path)
             pane.path = path
             pane.controller.call("render", RenderPayload(
@@ -1186,6 +1218,7 @@ struct FolderReaderView: View {
                 next: session.next(after: path).map { .init(title: session.title(for: $0)) }
             ))
         } catch {
+            guard thisOpen == pane.opens else { return }
             showToast("Couldn’t open “\(session.title(for: path))”. Make sure it’s downloaded, then try again.")
         }
     }

@@ -269,10 +269,10 @@ nonisolated final class EpubCache: @unchecked Sendable {
         do {
             book = try EpubBook(data: DocumentLoader.readData(at: url))
         } catch let error as EpubBook.EpubError {
-            lock.withLock { known[key] = .failed(error) }
+            remember(.failed(error), for: key)
             throw error
         } catch let error as ZipArchive.ZipError {
-            lock.withLock { known[key] = .failed(error) }
+            remember(.failed(error), for: key)
             throw error
         }
         let fresh = Loaded(key: key, book: book)
@@ -280,9 +280,17 @@ nonisolated final class EpubCache: @unchecked Sendable {
             loaded.removeAll { $0.key.path == key.path }
             loaded.append(fresh)
             if loaded.count > keep { loaded.removeFirst(loaded.count - keep) }
-            known[key] = .outline(book.outline)
         }
+        remember(.outline(book.outline), for: key)
         return fresh
+    }
+
+    /// One entry per book: an older version of the file is forgotten.
+    private func remember(_ value: Known, for key: Key) {
+        lock.withLock {
+            known = known.filter { $0.key.path != key.path }
+            known[key] = value
+        }
     }
 
     func book(at url: URL) throws -> EpubBook { try load(url).book }
