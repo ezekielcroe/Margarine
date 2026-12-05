@@ -9,6 +9,11 @@ struct NavigatorList: View {
     let states: [String: DocumentState]
     /// Front-matter titles to show under file names (only when the reader turned that on).
     var subtitles: [String: String] = [:]
+    /// Titles that aren't file names: books' chapters.
+    var titles: [String: String] = [:]
+    /// In the side panel there is no navigation bar of its own: `.searchable` would put the field in
+    /// the reader's bar, across the page. The panel gets a field above the list instead.
+    var inlineSearch = false
     let onSelect: (String) -> Void
 
     @State private var query = ""
@@ -21,14 +26,17 @@ struct NavigatorList: View {
                     NodeRows(node: node, currentPath: currentPath, states: states, subtitles: subtitles, collapsed: $collapsed, onSelect: onSelect)
                 }
             } else {
-                let matches = documents.filter { $0.localizedStandardContains(query) || (subtitles[$0]?.localizedStandardContains(query) ?? false) }
+                let matches = documents.filter {
+                    $0.localizedStandardContains(query) || (subtitles[$0]?.localizedStandardContains(query) ?? false)
+                        || (titles[$0]?.localizedStandardContains(query) ?? false)
+                }
                 if matches.isEmpty {
                     ContentUnavailableView.search(text: query)
                 } else {
                     ForEach(matches, id: \.self) { path in
                         Button { onSelect(path) } label: {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(FolderScanner.title(forFileName: (path as NSString).lastPathComponent))
+                                Text(titles[path] ?? FolderScanner.title(forFileName: (path as NSString).lastPathComponent))
                                     .foregroundStyle(Color.primary)
                                 if let subtitle = subtitles[path] {
                                     Text(subtitle)
@@ -48,7 +56,38 @@ struct NavigatorList: View {
             }
         }
         .listStyle(.sidebar)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a file")
+        .modifier(FileSearch(query: $query, inline: inlineSearch))
+    }
+}
+
+private struct FileSearch: ViewModifier {
+    @Binding var query: String
+    let inline: Bool
+
+    func body(content: Content) -> some View {
+        if inline {
+            content.safeAreaInset(edge: .top, spacing: 0) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Find a file", text: $query)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Clear")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color(.tertiarySystemFill), in: .capsule)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+            }
+        } else {
+            content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a file")
+        }
     }
 }
 
@@ -70,7 +109,7 @@ private struct NodeRows: View {
                     NodeRows(node: child, currentPath: currentPath, states: states, subtitles: subtitles, collapsed: $collapsed, onSelect: onSelect)
                 }
             } label: {
-                Label(node.name, systemImage: "folder")
+                Label(node.title, systemImage: FolderScanner.isBook(node.name) ? "book.closed" : "folder")
             }
         } else {
             Button { onSelect(node.id) } label: {

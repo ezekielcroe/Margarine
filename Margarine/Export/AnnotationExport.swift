@@ -301,7 +301,16 @@ extension AnnotationExport {
         return day.formatted(Date.FormatStyle(date: .long, time: .omitted, locale: locale, calendar: calendar, timeZone: timeZone))
     }
 
+    /// A link to the document's file. A chapter of a book links to the book; a chapter of a book
+    /// added to the Library on its own has no file to link to.
     private static func link(_ path: String) -> String {
+        var path = path
+        let parts = path.split(separator: "/")
+        if let book = parts.firstIndex(where: { $0.lowercased().hasSuffix(".epub") }) {
+            path = parts[...book].joined(separator: "/")
+        } else if !FolderScanner.isMarkdown(path) {
+            return "*\(escapeInline((path as NSString).lastPathComponent))*"
+        }
         let name = (path as NSString).lastPathComponent
         let target = path.replacingOccurrences(of: "<", with: "%3C").replacingOccurrences(of: ">", with: "%3E")
         return "[\(escapeInline(name))](<\(target)>)"
@@ -623,6 +632,10 @@ nonisolated enum MarkdownOutline {
         for marker in ["**", "__", "~~", "==", "`"] { t = t.replacingOccurrences(of: marker, with: "") }
         t = t.replacing(/(^|[\s(])\*(\S[^*]*)\*/) { "\($0.output.1)\($0.output.2)" }    // *em*
         t = t.replacing(/(^|[\s(])_(\S[^_]*)_(?=$|[\s).,;:!?])/) { "\($0.output.1)\($0.output.2)" } // _em_
+        t = t.replacing(/\\([!-\/:-@\[-`{-~])/) { String($0.output.1) }                // \* → *
+        for (entity, character) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&amp;", "&")] {
+            t = t.replacingOccurrences(of: entity, with: character)
+        }
         return t.replacing(/\s+/, with: " ").trimmingCharacters(in: .whitespaces)
     }
 }

@@ -144,3 +144,32 @@ Agreed with you, and all done except VoiceOver (deferred by you). Commits `a5c67
 - Most of the wait (about 0.3–0.45 s on every folder open) was iOS starting a new web page process and loading the reader page.
 
 The fix keeps one reader page loaded ahead of time while the Library is showing. Tap to text went from about 0.5 s to 0.1 s. A device may differ from the simulator; the same delay applies there, so the gain should carry over.
+
+## Second pass: EPUB books (2026-12-05)
+
+Before committing the EPUB work: two problems you found on your Duo, and a review of the new book code. Nothing is committed yet.
+
+### Bugs found
+
+| Severity | What happens | Where | Status |
+|----------|--------------|-------|--------|
+| High | In paged mode, showing or hiding the controls made the text reflow and jump. While the status bar animated, the page read the half-gone bar's space as real and laid out again around it. | `MargarineWebView.reportInsets` in `ReaderWebView.swift` | Fixed, **not yet checked on a device** (the simulator never showed it). For 0.6 s after the controls change, the page keeps the layout it already knows for that window size |
+| High | Swiping back quickly in a book sometimes left the reader for the Library. Likely cause: iOS 26+ lets you swipe back from anywhere on the screen, and that swipe competes with the page-turn swipe. | `MargarineWebView.updateBackSwipe` | Fixed, **a hypothesis, not yet checked on a device**. The device's logs show no crash at that time, which fits a back swipe, not a crash. While a paged reader is on screen, only the edge swipe goes back; scroll mode is unchanged |
+| Medium | Turning quickly through chapters could show the wrong one: a slow chapter that finished loading after a quicker, later one replaced it. The first chapter of a book is slow because the whole book is read for its links. | `open` and `openSecond` in `FolderReaderView.swift` | Fixed: a load that finishes after a later one started is dropped |
+| Low | With the Files panel open beside the reader, its search field spanned the whole screen, over the reader. | `NavigatorList` | Fixed, checked in the simulator: the field now sits inside the panel |
+| Low | The book cache kept an entry for every version of a book file it had seen. | `EpubCache` in `Epub.swift` | Fixed: one entry per book |
+
+### Reviewed and fine
+
+- **Converting chapters to Markdown** (`EpubMarkdown`): text is escaped, so a book can't produce Markdown, HTML or maths it didn't mean. Lines that would start a heading, list or quote are escaped. Rules are never `---`, which would start front matter. Covered by 65 checks in `md-plugins.test.js` and the Swift tests.
+- **Copy-protected and damaged books** get a page that says why. Books whose only encryption hides their fonts open normally.
+- **Read-only promise:** books are read in place; nothing is unpacked into your folder.
+
+### Change you asked for
+
+- **Dismissing the back pill.** The pill that appears after following a link, note or bookmark now has × on its right. It forgets the places to go back to, so the bottom bar's ↩ button goes too. Checked in the simulator.
+
+### Still to check on your device
+
+1. Paged mode: show and hide the controls a few times. The text should stay where it is, only partly covered by the controls.
+2. In a book, swipe quickly back and forth through pages and across chapters. You should stay in the book. A swipe from the left edge should still go back to the Library.

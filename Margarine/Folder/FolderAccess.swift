@@ -28,7 +28,7 @@ enum FolderAccess {
 
     /// The file a page may load from the open folder (`margarine://folder/<path>`), or `nil` when the
     /// path is empty or leads outside the folder the user chose.
-    static func file(atRelativePath path: String, in root: URL) -> URL? {
+    nonisolated static func file(atRelativePath path: String, in root: URL) -> URL? {
         let root = root.standardizedFileURL
         let relative = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !relative.isEmpty else { return nil }

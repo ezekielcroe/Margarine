@@ -6,8 +6,10 @@ nonisolated struct DocNode: Identifiable, Hashable, Sendable {
     let name: String
     let isFolder: Bool
     var children: [DocNode]?
+    /// The title to show when it isn't the file name: a book's title, a chapter's.
+    var label: String? = nil
 
-    var title: String { isFolder ? name : FolderScanner.title(forFileName: name) }
+    var title: String { label ?? (isFolder ? name : FolderScanner.title(forFileName: name)) }
 }
 
 nonisolated struct FolderTree: Sendable {
@@ -17,11 +19,18 @@ nonisolated struct FolderTree: Sendable {
     /// Images and other non-Markdown files that documents may reference.
     var assets: [String]
     var hasObsidian: Bool
+    /// Titles that aren't file names, by path: books and their chapters.
+    var titles: [String: String] = [:]
+    /// Books still in iCloud, listed as one document each until they are downloaded.
+    var unopenedBooks: Set<String> = []
+    /// The Library entry is an EPUB book, not a folder.
+    var isBook = false
 
     var allPaths: [String] { documents + assets }
 }
 
-/// Scans a folder (and its subfolders) for Markdown documents. Read-only.
+/// Scans a folder (and its subfolders) for Markdown documents and EPUB books. Read-only. A book
+/// shows as a folder of its chapters (see `EpubBook`).
 nonisolated enum FolderScanner {
     static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
     static let assetExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "avif", "bmp", "tif", "tiff"]
@@ -44,13 +53,41 @@ nonisolated enum FolderScanner {
     }
 
     static func title(forFileName name: String) -> String {
-        isMarkdown(name) ? (name as NSString).deletingPathExtension : name
+        isMarkdown(name) || isBook(name) ? (name as NSString).deletingPathExtension : name
+    }
+
+    static func isBook(_ name: String) -> Bool {
+        (name as NSString).pathExtension.lowercased() == "epub"
     }
 
     static func scan(root: URL) -> FolderTree {
+        if DocumentSource.isBookFile(root) { return scanBook(root) }
         let fm = FileManager.default
         var documents: [String] = []
         var assets: [String] = []
+        var titles: [String: String] = [:]
+        var unopened: Set<String> = []
+
+        /// A book as a folder of chapters; one still in iCloud, or one that can't be read, as a
+        /// single document (reading it downloads the book, or says what is wrong).
+        func book(_ url: URL, path: String) -> DocNode {
+            let name = url.lastPathComponent
+            let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus
+            if status == .notDownloaded {
+                unopened.insert(path)
+            } else if let outline = try? EpubCache.shared.outline(at: url) {
+                titles[path] = outline.title
+                let chapters = outline.chapters.map { chapter -> DocNode in
+                    let chapterPath = path + "/" + chapter.entry
+                    documents.append(chapterPath)
+                    titles[chapterPath] = chapter.title
+                    return DocNode(id: chapterPath, name: (chapter.entry as NSString).lastPathComponent, isFolder: false, label: chapter.title)
+                }
+                return DocNode(id: path, name: name, isFolder: true, children: chapters, label: outline.title)
+            }
+            documents.append(path)
+            return DocNode(id: path, name: name, isFolder: false)
+        }
 
         func rank(_ name: String) -> Int {
             leadingNames.contains((name as NSString).deletingPathExtension.lowercased()) ? 0 : 1
@@ -83,6 +120,8 @@ nonisolated enum FolderScanner {
                 } else if isMarkdown(name) {
                     documents.append(path)
                     nodes.append(DocNode(id: path, name: name, isFolder: false, children: nil))
+                } else if isBook(name) {
+                    nodes.append(book(item, path: path))
                 } else if assetExtensions.contains((name as NSString).pathExtension.lowercased()) {
                     assets.append(path)
                 }
@@ -92,7 +131,24 @@ nonisolated enum FolderScanner {
 
         let nodes = walk(root, rel: "", depth: 0)
         let hasObsidian = fm.fileExists(atPath: root.appending(path: ".obsidian").path(percentEncoded: false))
-        return FolderTree(nodes: nodes, documents: documents, assets: assets, hasObsidian: hasObsidian)
+        return FolderTree(nodes: nodes, documents: documents, assets: assets, hasObsidian: hasObsidian,
+                          titles: titles, unopenedBooks: unopened)
+    }
+
+    /// A Library entry that is a book: its chapters, at their archive paths.
+    private static func scanBook(_ url: URL) -> FolderTree {
+        let name = url.lastPathComponent
+        guard let outline = try? EpubCache.shared.outline(at: url) else {
+            return FolderTree(nodes: [DocNode(id: name, name: name, isFolder: false)], documents: [name], assets: [],
+                              hasObsidian: false, isBook: true)
+        }
+        var titles: [String: String] = [:]
+        let nodes = outline.chapters.map { chapter -> DocNode in
+            titles[chapter.entry] = chapter.title
+            return DocNode(id: chapter.entry, name: (chapter.entry as NSString).lastPathComponent, isFolder: false, label: chapter.title)
+        }
+        return FolderTree(nodes: nodes, documents: outline.chapters.map(\.entry), assets: [], hasObsidian: false,
+                          titles: titles, isBook: true)
     }
 }
 

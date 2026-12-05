@@ -40,7 +40,7 @@ struct LibraryView: View {
                     ContentUnavailableView {
                         Label("No folders yet", systemImage: "books.vertical")
                     } description: {
-                        Text("Add a folder of Markdown files from Files. Margarine reads them where they are and never changes them.")
+                        Text("Add a folder of Markdown files, or an EPUB book, from Files. Margarine reads them where they are and never changes them.")
                     } actions: {
                         Button("Add Folder", systemImage: "folder.badge.plus") { importing = true }
                             .buttonStyle(.borderedProminent)
@@ -65,7 +65,7 @@ struct LibraryView: View {
             .navigationDestination(for: LibraryFolder.self) { folder in
                 FolderReaderView(folder: folder)
             }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.folder]) { result in
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.folder, .epub]) { result in
                 switch result {
                 case .success(let url): addFolder(url)
                 case .failure: failure = .add
@@ -160,11 +160,14 @@ struct LibraryView: View {
             failure = .add
             return
         }
-        if let existing = folders.first(where: { !$0.isSample && $0.name == url.lastPathComponent && sameFolder($0, url) }) {
+        let isBook = FolderScanner.isBook(url.lastPathComponent) && !url.hasDirectoryPath
+        let name = isBook ? url.deletingPathExtension().lastPathComponent : url.lastPathComponent
+        if let existing = folders.first(where: { !$0.isSample && $0.name == name && sameFolder($0, url) }) {
             path = [existing]
             return
         }
-        let folder = LibraryFolder(name: url.lastPathComponent, bookmark: bookmark)
+        let folder = LibraryFolder(name: name, bookmark: bookmark)
+        folder.isBook = isBook
         context.insert(folder)
         do {
             try context.save()
@@ -213,7 +216,7 @@ private struct FolderRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: folder.isSample ? "book.closed" : "folder")
+            Image(systemName: folder.isSample || folder.isBook ? "book.closed" : "folder")
                 .font(.title3)
                 .foregroundStyle(.tint)
                 .frame(width: 32)

@@ -6,6 +6,8 @@ import SwiftUI
 final class SecondReader {
     let controller = ReaderController()
     var path: String?
+    /// Counts reads started for this page: a read that finishes after a later one started is dropped.
+    var opens = 0
 }
 
 struct SplitReaderPane: View {
@@ -15,6 +17,8 @@ struct SplitReaderPane: View {
     let scrollEnabled: Bool
     let headings: [RenderInfo.Heading]
     let marks: [Annotation]
+    /// The main reader's controls (and the status bar) are hidden.
+    var barHidden = true
     let onGoToLine: (Int) -> Void
     let onGoToAnnotation: (Annotation) -> Void
     let onSwap: () -> Void
@@ -23,7 +27,7 @@ struct SplitReaderPane: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             ReaderWebView(controller: second.controller, background: UIColor(background),
-                          scrollEnabled: scrollEnabled, immersive: true, annotates: false)
+                          scrollEnabled: scrollEnabled, immersive: true, barHidden: barHidden, annotates: false)
                 .ignoresSafeArea()
             bar
                 .padding(.horizontal, 12)
