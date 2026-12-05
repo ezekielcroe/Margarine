@@ -27,7 +27,10 @@
     title: '',
     files: P.buildFileIndex([]),
     signals: {},
-    settings: { theme: 'light', font: 'serif', size: 19, lineHeight: 1.55, measure: 66, justify: false, mode: 'scroll', spread: true },
+    settings: {
+      theme: 'light', font: 'serif', size: 19, lineHeight: 1.55, measure: 66, justify: false, mode: 'scroll', spread: true,
+      paragraphNumbers: false, indents: false, contrast: false, lang: 'en', fontFace: null,
+    },
     page: 0,
     pageCount: 1,
     stride: 0,
@@ -47,11 +50,18 @@
     selectionWasActive: false,
     fragmentMode: false,
     insets: { top: 0, bottom: 0, left: 0, right: 0, cutoutTop: 0, cutoutBottom: 0 },
+    // Characters a line can hold at the current width before the line length setting narrows it,
+    // as last told to Swift (the Format panel says so when the screen, not the setting, is the limit).
+    fit: null,
     meta: null,
     // Which front-matter fields the title block shows: { show, visibility: { id: bool } }. Set by Swift;
     // global, so a choice carries over to the next document.
     metaPrefs: { show: true, visibility: {} },
     metaExpanded: false,
+    // Paragraph addresses (see numberParagraphs): by source line, { heading, n, words, wordsBefore }.
+    paras: new Map(),
+    totalWords: 0,
+    ragged: false,
   };
 
   // Page furniture made by the reader, not the document: never highlighted, found, or bookmarked.
@@ -79,10 +89,72 @@
     html.dataset.theme = st.theme;
     html.dataset.font = st.font;
     html.dataset.justify = st.justify ? '1' : '0';
+    html.dataset.pn = st.paragraphNumbers ? '1' : '0';
+    html.dataset.indent = st.indents ? '1' : '0';
+    html.dataset.contrast = st.contrast ? '1' : '0';
+    // Hyphenation follows the language: the document's own (front matter), else the reader's.
+    html.setAttribute('lang', st.lang || 'en');
+    applyFontFace(st.fontFace);
     html.style.setProperty('--size', st.size + 'px');
     html.style.setProperty('--lh', String(st.lineHeight));
-    html.style.setProperty('--measure', Math.round(st.measure * st.size * 0.5) + 'px');
+    html.style.setProperty('--measure', measurePx() + 'px');
     if (S.path) relayout(pos);
+  }
+
+  /** A font the reader added: its files are served from margarine://app/fonts/. */
+  let fontFaceKey = '';
+  function applyFontFace(face) {
+    const key = face ? JSON.stringify(face) : '';
+    if (key === fontFaceKey) return;
+    fontFaceKey = key;
+    let style = document.getElementById('mg-userfont');
+    if (!face) {
+      if (style) style.remove();
+      html.style.removeProperty('--font');
+      return;
+    }
+    if (!style) {
+      style = document.createElement('style');
+      style.id = 'mg-userfont';
+      document.head.appendChild(style);
+    }
+    const family = 'mg-user-' + String(face.id).replace(/[^a-z0-9_-]/gi, '');
+    style.textContent = face.files.map((f) =>
+      `@font-face { font-family: '${family}'; src: url('fonts/${encodeURIComponent(f.file)}'); ` +
+      `font-weight: ${Number(f.weight) || 400}; font-style: ${f.italic ? 'italic' : 'normal'}; }`).join('\n');
+    html.style.setProperty('--font', `'${family}', ui-serif, Georgia, serif`);
+    if (document.fonts) document.fonts.ready.then(() => { charWidths.clear(); if (S.path) relayout(); });
+  }
+
+  // Ordinary prose, spaces and punctuation included, so its average is what a line of text averages.
+  const CHAR_SAMPLE = 'Reading is a quiet conversation with someone who isn’t in the room, and a good page gets out of the way.';
+  const charWidths = new Map();
+
+  /** The average width of a character of body text in the current font and size, measured. */
+  function charWidth() {
+    const st = S.settings;
+    const key = st.font + '/' + fontFaceKey + '/' + st.size;
+    if (charWidths.has(key)) return charWidths.get(key);
+    const probe = document.createElement('span');
+    probe.textContent = CHAR_SAMPLE;
+    probe.style.cssText = 'position:absolute;left:-10000px;top:0;visibility:hidden;white-space:nowrap';
+    document.body.appendChild(probe);
+    const width = probe.getBoundingClientRect().width / CHAR_SAMPLE.length;
+    probe.remove();
+    if (!(width > 0)) return st.size * 0.5; // not laid out yet: estimate, and measure next time
+    charWidths.set(key, width);
+    return width;
+  }
+
+  /** The line length setting (characters) as a width. */
+  function measurePx() { return Math.round(S.settings.measure * charWidth()); }
+
+  /** Tells Swift how many characters fit on a line here before the setting narrows it. */
+  function reportFit(width, columns) {
+    const fit = { chars: Math.max(1, Math.floor(width / charWidth())), columns };
+    if (S.fit && S.fit.chars === fit.chars && S.fit.columns === fit.columns) return;
+    S.fit = fit;
+    post('layout', { fit: fit.chars, columns, ragged: S.ragged });
   }
 
   // ----------------------------------------------------------------- render
@@ -124,6 +196,7 @@
     S.metaExpanded = false;
     applyDocumentLanguage();
     buildTitleBlock();
+    numberParagraphs();
     const h1 = (res.headings || []).find((h) => h.level === 1);
     S.title = res.title || (h1 && h1.text) || fileTitle(p.path);
     for (const img of content.querySelectorAll('img')) {
@@ -132,7 +205,7 @@
     }
     updateEndcard();
     layout();
-    const unattached = paintAnnotations();
+    const painted = paintAnnotations();
     if (p.fragment) goToFragment(p.fragment, false);
     else if (p.atEnd) goToEnd();
     else if (p.position && p.position.line >= 0) restorePosition(p.position);
@@ -148,7 +221,8 @@
       headings: res.headings,
       title: res.title,
       meta: res.meta,
-      unattached,
+      unattached: painted.unattached,
+      paras: painted.paras,
     });
     if (document.fonts && document.fonts.status !== 'loaded') document.fonts.ready.then(() => relayout());
   }
@@ -264,6 +338,97 @@
     if (headingIsTitle) firstEl.after(block); else content.prepend(block);
   }
 
+  // ------------------------------------------------------ paragraph addresses
+
+  // Reader furniture plus blocks that sit outside the text's own sequence.
+  const UNNUMBERED = '.mg-endpage, .mg-titleblock, .mg-card';
+
+  /**
+   * Numbers the paragraphs under each heading, so a place has an address that no font size, margin or
+   * screen changes: "Heading · ¶12". Rules: headings and rules are unnumbered; every other leaf block
+   * (paragraph, list item, table, code block, equation, quote paragraph) is one unit; the numbering
+   * restarts at every heading; footnotes are numbered on their own under "Notes".
+   * Also counts words, for progress weighted by text rather than by pages.
+   */
+  function numberParagraphs() {
+    S.paras = new Map();
+    S.totalWords = 0;
+    let heading = '';
+    let headingLine = -1;
+    let n = 0;
+    let inNotes = false;
+    for (const el of content.querySelectorAll('[data-line]')) {
+      if (el.querySelector('[data-line]') || el.closest(UNNUMBERED)) continue;
+      delete el.dataset.pn;
+      const line = Number(el.dataset.line);
+      const words = countWords(el.textContent);
+      const entry = { line, heading, headingLine, n: 0, words, wordsBefore: S.totalWords };
+      S.totalWords += words;
+      if (!inNotes && el.closest('.footnotes')) {
+        inNotes = true;
+        heading = 'Notes';
+        headingLine = line;
+        n = 0;
+        entry.heading = heading;
+        entry.headingLine = headingLine;
+      }
+      if (/^H[1-6]$/.test(el.tagName)) {
+        heading = el.textContent.replace(/\s+/g, ' ').trim();
+        headingLine = line;
+        n = 0;
+        entry.heading = heading;
+        entry.headingLine = line;
+      } else if (el.tagName !== 'HR') {
+        entry.n = ++n;
+        el.dataset.pn = String(n);
+      }
+      if (!S.paras.has(line)) S.paras.set(line, entry);
+    }
+  }
+
+  function countWords(text) {
+    const m = String(text).match(/[^\s]+/g);
+    return m ? m.length : 0;
+  }
+
+  /** The address of a reading position: { heading, para, wordsLeft, totalWords }. */
+  function addressOf(pos) {
+    if (!pos || !S.paras.size) return null;
+    let entry = S.paras.get(pos.line);
+    if (!entry) {
+      for (const e of S.paras.values()) { if (e.line <= pos.line) entry = e; else break; }
+    }
+    if (!entry) return null;
+    const done = entry.wordsBefore + Math.round(entry.words * (pos.frac || 0));
+    return {
+      heading: entry.heading,
+      headingLine: entry.headingLine,
+      para: entry.n,
+      wordsLeft: Math.max(0, S.totalWords - done),
+      totalWords: S.totalWords,
+    };
+  }
+
+  /** The paragraph number of the block at a source line, for an annotation's address (0 = none). */
+  function paraAt(line) {
+    let entry = S.paras.get(line);
+    if (!entry) for (const e of S.paras.values()) { if (e.line <= line) entry = e; else break; }
+    return entry ? entry.n : 0;
+  }
+
+  /** Gutter numbers sit in the margin, beside a block's own indent (lists, quotes). */
+  function placeGutterNumbers() {
+    if (!S.settings.paragraphNumbers || S.fragmentMode) return;
+    for (const el of content.querySelectorAll('[data-pn]')) {
+      let shift = 0;
+      for (let node = el; node && node !== content; node = node.parentElement) {
+        const cs = getComputedStyle(node);
+        shift += px(cs.marginLeft) + px(cs.paddingLeft) + px(cs.borderLeftWidth);
+      }
+      el.style.setProperty('--pn-shift', Math.round(shift) + 'px');
+    }
+  }
+
   function setMetaPrefs(p) {
     S.metaPrefs = { show: p.show !== false, visibility: p.visibility || {} };
     if (!S.path) return;
@@ -346,18 +511,21 @@
     const W = window.innerWidth;
     const H = window.innerHeight;
     const inset = insets();
-    const measure = Math.round(st.measure * st.size * 0.5);
+    const measure = measurePx();
 
     if (paged()) {
       const spread = st.spread && W >= 640;
       const columns = spread ? 2 : 1;
       // Left and right margins can differ (e.g. the Duo cover screen's side strip). The gap between
       // columns is left + right, so one page turn is always exactly the viewport width.
-      const base = W < 500 ? 22 : 36;
+      // Gutter numbers need a little more room in the margin.
+      const base = Math.max(W < 500 ? 22 : 36, st.paragraphNumbers ? 34 : 0);
       let left = Math.max(base, inset.left);
       let right = Math.max(base, inset.right);
       // Each column is W / columns − (left + right) wide; widen both margins to cap line length.
       const colWidth = () => W / columns - (left + right);
+      reportFit(colWidth(), columns);
+      setRagged(Math.min(colWidth(), measure));
       if (colWidth() > measure) {
         const extra = (colWidth() - measure) / 2;
         left += extra;
@@ -384,12 +552,31 @@
       setTranslate(-S.page * S.stride, false);
     } else {
       for (const k of ['left', 'top', 'width', 'height', 'columnCount', 'columnGap', 'transform', 'transition']) content.style[k] = '';
+      // Matches the side padding in reader.css (scroll mode).
+      if (!S.fragmentMode) {
+        const room = W - Math.max(st.paragraphNumbers ? 40 : 24, inset.left) - Math.max(24, inset.right);
+        reportFit(room, 1);
+        setRagged(Math.min(room, measure));
+      }
       S.columns = 1;
       S.pageCount = 1;
       S.page = 0;
     }
     S.leaves = computeLeaves();
+    placeGutterNumbers();
     updateEndcard();
+  }
+
+  /** Justified text needs long lines: below about 45 characters word gaps grow and line up into
+   *  rivers, so a short line is set ragged-right instead, whatever the Justify setting says. */
+  const RAGGED_BELOW = 45;
+  function setRagged(lineWidth) {
+    const ragged = lineWidth / charWidth() < RAGGED_BELOW;
+    html.dataset.ragged = ragged ? '1' : '0';
+    if (ragged !== S.ragged) {
+      S.ragged = ragged;
+      post('layout', { fit: S.fit ? S.fit.chars : 0, columns: S.fit ? S.fit.columns : 1, ragged });
+    }
   }
 
   function computeLeaves() {
@@ -608,6 +795,7 @@
       pageCount: S.pageCount,
       paged: paged(),
       marks: visibleMarks(),
+      address: addressOf(S.position),
     };
     updateRibbon(body.marks.length > 0);
     const key = JSON.stringify(body);
@@ -628,6 +816,7 @@
 
   function goToPage(p, animate, silent) {
     if (!paged()) return;
+    if (p !== S.page) closePopover();
     S.page = Math.max(0, Math.min(p, S.pageCount - 1));
     setTranslate(-S.page * S.stride, animate);
     if (!silent) {
@@ -648,9 +837,35 @@
     goToPage(S.page - 1, true);
   }
 
+  /** A page forward (dir > 0) or back, from a hardware keyboard. Scroll mode moves a screenful; past
+   *  either end of the document it goes on to the next or previous one, as turning a page does. */
+  function turnPage(dir) {
+    if (S.fragmentMode) return;
+    if (paged()) { if (dir > 0) nextPage(); else prevPage(); return; }
+    const max = document.documentElement.scrollHeight - window.innerHeight;
+    if (dir > 0 && window.scrollY >= max - 2) { post('edge', { dir: 'next' }); return; }
+    if (dir < 0 && window.scrollY <= 2) { post('edge', { dir: 'prev' }); return; }
+    const step = Math.max(80, window.innerHeight - readerTop() - insets().bottom - 48);
+    window.scrollBy({ top: dir * step, behavior: scrollBehavior() });
+  }
+
+  // With the page focused (after a tap), keys arrive here rather than at the app's own shortcuts.
+  document.addEventListener('keydown', (e) => {
+    if (S.fragmentMode || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+    const key = e.key;
+    let dir = 0;
+    if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'PageDown') dir = 1;
+    else if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'PageUp') dir = -1;
+    else if (key === ' ') dir = e.shiftKey ? -1 : 1;
+    if (!dir || (e.shiftKey && key !== ' ')) return; // Shift-arrows extend a selection
+    e.preventDefault();
+    turnPage(dir);
+  });
+
   let touch = null;
   pager.addEventListener('touchstart', (e) => {
     S.selectionWasActive = hasSelection();
+    if (!popover.hidden) touch = null;
     if (!paged() || e.touches.length !== 1) { touch = null; return; }
     const t = e.touches[0];
     touch = { x: t.clientX, y: t.clientY, time: Date.now(), dx: 0, active: false };
@@ -825,6 +1040,7 @@
     S.ranges.clear();
     S.marks.clear();
     const unattached = [];
+    const paras = {};
     const supported = highlightsSupported();
     if (supported) CSS.highlights.clear();
     const idx = textIndex();
@@ -832,6 +1048,7 @@
     for (const a of S.annotations) {
       const r = anchor(a, idx);
       if (!r) { unattached.push(a.id); continue; }
+      paras[a.id] = paraAt(lineOfNode(r.startContainer));
       if (a.kind === 'bookmark') {
         // A bookmark marks the page that starts with its words (see captureBookmark).
         S.marks.set(a.id, { range: r });
@@ -846,13 +1063,13 @@
       paintFind();
     }
     repaint();
-    return unattached;
+    return { unattached, paras };
   }
 
   function setAnnotations(list) {
     S.annotations = list || [];
-    const unattached = paintAnnotations();
-    post('annotationsPainted', { unattached });
+    const painted = paintAnnotations();
+    post('annotationsPainted', painted);
     reportPosition(true, false); // which bookmarks are on screen may have changed
   }
 
@@ -1007,7 +1224,10 @@
     return Array.from(range.getClientRects()).find((r) => r.width > 0 || r.height > 0) || null;
   }
 
-  function find(query) {
+  /** Find, starting from the first match at or after a source line (a search result's line). */
+  function findAt(p) { find(p.query, p.line); }
+
+  function find(query, fromLine) {
     const q = foldText(String(query || '').replace(/\s+/g, ' ').trim());
     S.find = null;
     if (!q || !S.path) {
@@ -1030,13 +1250,25 @@
       const r = rangeFromOffsets(i, i + q.length, idx);
       if (r) ranges.push(r);
     }
-    // Start from where the reader is, not the top of the document.
+    // Start from where the reader is (or the line asked for), not the top of the document.
     let index = -1;
     if (ranges.length) {
-      index = ranges.findIndex((r) => {
-        const rect = firstRect(r);
-        return rect && (paged() ? rect.right > 1 : rect.bottom > readerTop());
-      });
+      // A match on a paragraph's third source line is in the block that starts on its first.
+      let target = fromLine;
+      if (typeof fromLine === 'number') {
+        let best = -1;
+        for (const block of content.querySelectorAll('[data-line]')) {
+          const l = Number(block.dataset.line);
+          if (l <= fromLine && l > best) best = l;
+        }
+        if (best >= 0) target = best;
+      }
+      index = typeof fromLine === 'number'
+        ? ranges.findIndex((r) => lineOfNode(r.startContainer) >= target)
+        : ranges.findIndex((r) => {
+          const rect = firstRect(r);
+          return rect && (paged() ? rect.right > 1 : rect.bottom > readerTop());
+        });
       if (index < 0) index = 0;
     }
     S.find = { ranges, index, more };
@@ -1145,6 +1377,17 @@
     if (S.suppressClick) return;
     if (S.selectionWasActive) { S.selectionWasActive = false; return; }
 
+    // A footnote open: taps inside it work as usual; a tap anywhere else only closes it.
+    if (!popover.hidden) {
+      if (!popover.contains(e.target)) { closePopover(); return; }
+      if (e.target.closest('.mg-popover-go')) {
+        const id = popover.dataset.target;
+        closePopover();
+        post('open', { path: S.path, fragment: id, footnote: true });
+        return;
+      }
+    }
+
     const copy = e.target.closest('.mg-copy');
     if (copy) {
       const code = copy.parentElement.querySelector('code');
@@ -1166,15 +1409,25 @@
     const link = e.target.closest('a');
     if (link) {
       e.preventDefault();
+      const href = link.getAttribute('href') || '';
+      if (link.closest('.footnote-ref') && href.startsWith('#')) { openFootnote(link, href.slice(1)); return; }
+      // The ↩ at the end of a footnote: back to where the reader came from.
+      if (link.classList.contains('footnote-backref') && href.startsWith('#')) {
+        post('footnoteBack', { fragment: href.slice(1) });
+        return;
+      }
       if (link.dataset.path) post('open', { path: link.dataset.path, fragment: link.dataset.fragment || '' });
       else if (link.dataset.external) post('external', { url: link.dataset.external });
       else if (link.dataset.fragment !== undefined) post('open', { path: S.path, fragment: link.dataset.fragment });
-      else if (link.dataset.missing) post('missingLink', { href: link.getAttribute('href') || '' });
+      else if (link.dataset.missing) post('missingLink', { href });
+      else if (href.startsWith('#') && href.length > 1) post('open', { path: S.path, fragment: href.slice(1) });
       return;
     }
 
     const hit = annotationAt(e.clientX, e.clientY);
     if (hit) { post('annotation', { id: hit }); return; }
+
+    if (popover.contains(e.target)) return;
 
     const expandable = e.target.closest('.mg-card, .mg-table-wrap, pre.mg-code, img, .mg-math');
     if (expandable) { expand(expandable); return; }
@@ -1204,6 +1457,67 @@
     post('expand', { kind, html: clone.outerHTML, line: Number(target.dataset.line || lineOfNode(target)) });
   }
 
+  // -------------------------------------------------------- footnote popover
+
+  const popover = document.createElement('div');
+  popover.className = 'mg-popover';
+  popover.hidden = true;
+  popover.setAttribute('role', 'dialog');
+  popover.tabIndex = -1;
+  document.body.appendChild(popover);
+
+  /** Shows a footnote over the page beside its number, instead of jumping to the end. */
+  function openFootnote(link, id) {
+    const note = document.getElementById(id);
+    if (!note) return;
+    const body = el('div', 'mg-popover-body');
+    for (const child of note.childNodes) body.append(child.cloneNode(true));
+    for (const back of body.querySelectorAll('.footnote-backref')) back.remove();
+    for (const marked of body.querySelectorAll('[id]')) marked.removeAttribute('id');
+    for (const line of body.querySelectorAll('[data-line]')) line.removeAttribute('data-line');
+    const number = link.textContent.replace(/[\[\]]/g, '').trim();
+    popover.replaceChildren(el('p', 'mg-popover-label', number ? `Note ${number}` : 'Note'), body);
+    const actions = el('div', 'mg-popover-actions');
+    const go = el('button', 'mg-popover-go', 'Go to note');
+    go.type = 'button';
+    actions.append(go);
+    popover.append(actions);
+    popover.setAttribute('aria-label', number ? `Footnote ${number}` : 'Footnote');
+    popover.dataset.target = id;
+    popover.hidden = false;
+    positionPopover(link);
+    popover.focus({ preventScroll: true });
+    post('popover', { open: true });
+  }
+
+  function positionPopover(anchorEl) {
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const inset = insets();
+    const margin = 12;
+    const width = Math.min(W - margin * 2 - inset.left - inset.right, 440);
+    popover.style.width = width + 'px';
+    const r = (anchorEl.getClientRects()[0] || anchorEl.getBoundingClientRect());
+    let left = Math.min(Math.max(r.left + r.width / 2 - width / 2, margin + inset.left), W - margin - inset.right - width);
+    popover.style.left = left + 'px';
+    popover.style.top = '0px';
+    const h = popover.offsetHeight;
+    const below = r.bottom + 8;
+    const top = below + h <= H - inset.bottom - margin ? below : Math.max(inset.top + margin, r.top - 8 - h);
+    popover.style.top = top + 'px';
+  }
+
+  function closePopover() {
+    if (popover.hidden) return;
+    popover.hidden = true;
+    popover.replaceChildren();
+    post('popover', { open: false });
+  }
+
+  window.addEventListener('scroll', () => { if (!popover.hidden && !S.fragmentMode) closePopover(); }, { passive: true });
+  window.addEventListener('resize', closePopover);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePopover(); });
+
   // --------------------------------------------------------- fragment mode
 
   /** Used by the expanded (full-screen) view of a single table / code block / image. */
@@ -1216,7 +1530,32 @@
       'width=device-width, initial-scale=1, minimum-scale=0.5, maximum-scale=4, user-scalable=yes, viewport-fit=cover');
     content.innerHTML = p.html;
     endcard.hidden = true;
+    setFit(!!p.fit);
+    // Maths fonts and images change the block's width once they load.
+    if (document.fonts) document.fonts.ready.then(fitFragment);
+    for (const img of content.querySelectorAll('img')) img.addEventListener('load', fitFragment, { once: true });
   }
+
+  /** Fit to width (expanded view): cells and code lines wrap to the screen (see reader.css), and
+   *  a block that still can't fit, such as an equation or a table with many columns, is scaled down. */
+  function setFit(on) {
+    html.dataset.fit = on ? '1' : '0';
+    fitFragment();
+    window.scrollTo(0, window.scrollY);
+  }
+
+  function fitFragment() {
+    const block = content.firstElementChild;
+    if (!S.fragmentMode || !block) return;
+    block.style.zoom = '';
+    if (html.dataset.fit !== '1') return;
+    const cs = getComputedStyle(content);
+    const room = content.clientWidth - px(cs.paddingLeft) - px(cs.paddingRight);
+    const wide = block.scrollWidth;
+    if (room > 0 && wide > room + 1) block.style.zoom = String(Math.max(0.25, room / wide));
+  }
+
+  window.addEventListener('resize', () => { if (S.fragmentMode) fitFragment(); });
 
   // ------------------------------------------------------------------- API
 
@@ -1229,17 +1568,19 @@
     captureSelection,
     captureBookmark,
     clearSelection,
+    closePopover,
     setMetaPrefs,
     find,
+    findAt,
     findStep,
     clearFind,
     goToLine,
     goToFragment,
     goToAnnotation,
     goToPosition: (p) => restorePosition(p),
-    nextPage,
-    prevPage,
+    turnPage,
     showFragment,
+    setFit,
     position: () => JSON.stringify(S.position),
   };
 

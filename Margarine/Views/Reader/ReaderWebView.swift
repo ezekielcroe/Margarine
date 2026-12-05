@@ -8,17 +8,41 @@ struct ReaderWebView: UIViewRepresentable {
     var scrollEnabled: Bool = true
     /// The main reader: lays text out for the status bar being hidden (see `MargarineWebView.immersive`).
     var immersive: Bool = false
+    /// Offers Highlight and Add Note when text is selected (not the split view's second page).
+    var annotates: Bool = true
 
     func makeUIView(context: Context) -> MargarineWebView {
+        // The main reader takes the page loaded ahead of time, if there is one (see ReaderPagePool).
+        if immersive, let spare = ReaderPagePool.shared.take() {
+            controller.schemeHandler = spare.schemeHandler
+            spare.webView.controller = controller
+            spare.webView.annotates = annotates
+            spare.webView.navigationDelegate = controller
+            apply(to: spare.webView)
+            controller.attach(spare.webView)
+            spare.messages.connect(controller) // delivers the page's "ready" if it has already loaded
+            return spare.webView
+        }
+        let messages = WeakMessageProxy()
+        let webView = Self.makeWebView(schemeHandler: controller.schemeHandler, messages: messages)
+        webView.controller = controller
+        webView.immersive = immersive
+        webView.annotates = annotates
+        webView.navigationDelegate = controller
+        apply(to: webView)
+        controller.attach(webView)
+        messages.connect(controller)
+        webView.load(URLRequest(url: ReaderSchemeHandler.readerURL))
+        return webView
+    }
+
+    static func makeWebView(schemeHandler: ReaderSchemeHandler, messages: WeakMessageProxy) -> MargarineWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.setURLSchemeHandler(controller.schemeHandler, forURLScheme: "margarine")
-        configuration.userContentController.add(WeakMessageProxy(controller), name: "margarine")
+        configuration.setURLSchemeHandler(schemeHandler, forURLScheme: "margarine")
+        configuration.userContentController.add(messages, name: "margarine")
         configuration.dataDetectorTypes = []
 
         let webView = MargarineWebView(frame: .zero, configuration: configuration)
-        webView.controller = controller
-        webView.immersive = immersive
-        webView.navigationDelegate = controller
         webView.isOpaque = false
         webView.allowsLinkPreview = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
@@ -26,9 +50,6 @@ struct ReaderWebView: UIViewRepresentable {
         #if DEBUG
         webView.isInspectable = true
         #endif
-        apply(to: webView)
-        controller.attach(webView)
-        webView.load(URLRequest(url: ReaderSchemeHandler.readerURL))
         return webView
     }
 
@@ -53,9 +74,11 @@ final class MargarineWebView: WKWebView {
     weak var controller: ReaderController?
     private var reportedInsets: InsetsPayload?
 
-    /// The main reader hides the status bar while the controls are hidden. Text is always laid out as if
-    /// the bar were hidden, so showing the controls (and the bar, over the text) never reflows the page.
+    /// The main reader (not the expanded view of a block). It hides the status bar while the controls
+    /// are hidden; text is always laid out as if the bar were hidden, so showing the controls (and the
+    /// bar, over the text) never reflows the page. It is also the only one that can highlight.
     var immersive = false
+    var annotates = true
 
     /// Safe areas seen while the status bar was hidden, keyed by window size, so they can be used while
     /// the bar is showing.
@@ -114,12 +137,14 @@ final class MargarineWebView: WKWebView {
         controller.call("setInsets", payload)
     }
 
-    /// Before the bar has been hidden at this size: on a large screen (the Duo's inner screen) a side
-    /// inset is only the status strip, which goes away with the bar. Small screens keep theirs (an
-    /// iPhone's camera in landscape, the Duo cover's camera), and the cache corrects any wrong guess.
+    /// Before the bar has been hidden at this size: on a large screen (the Duo's inner screen) the top
+    /// and side insets are only the status strip, which goes away with the bar. It runs down the side
+    /// in landscape and across the top in portrait. Only the home indicator stays. Small screens keep
+    /// theirs (an iPhone's camera, the Duo cover's camera), and the cache corrects any wrong guess.
     private static func estimateHiddenBar(_ safe: UIEdgeInsets, size: CGSize) -> UIEdgeInsets {
         guard min(size.width, size.height) >= 500 else { return safe }
         var hidden = safe
+        hidden.top = 0
         hidden.left = 0
         hidden.right = 0
         return hidden
@@ -140,7 +165,8 @@ final class MargarineWebView: WKWebView {
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
-        guard controller != nil else { return }
+        // Only the main reader can highlight; the expanded view of a table or code block can't.
+        guard controller != nil, immersive, annotates else { return }
         let highlight = UIAction(title: "Highlight", image: UIImage(systemName: "highlighter")) { [weak self] _ in
             self?.controller?.onEvent?(.menuHighlight(withNote: false))
         }
@@ -153,5 +179,59 @@ final class MargarineWebView: WKWebView {
         } else {
             builder.insertChild(menu, atStartOfMenu: .root)
         }
+    }
+}
+
+/// Opening a folder used to wait about half a second while iOS started a new web page process and
+/// loaded the reader page into it. One reader page is loaded ahead of time instead, while the Library
+/// is showing, and handed to the next reader that opens.
+final class ReaderPagePool: NSObject, WKNavigationDelegate {
+    static let shared = ReaderPagePool()
+
+    struct Spare {
+        let webView: MargarineWebView
+        let schemeHandler: ReaderSchemeHandler
+        let messages: WeakMessageProxy
+    }
+
+    private var spare: Spare?
+
+    override init() {
+        super.init()
+        // A waiting page is a convenience: give its memory back as soon as iOS asks.
+        NotificationCenter.default.addObserver(self, selector: #selector(dropSpare),
+                                               name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+    }
+
+    @objc private func dropSpare() { spare = nil }
+
+    /// Loads a page if none is waiting. Cheap to call again.
+    func prepare() {
+        guard spare == nil else { return }
+        let schemeHandler = ReaderSchemeHandler()
+        let messages = WeakMessageProxy()
+        let webView = ReaderWebView.makeWebView(schemeHandler: schemeHandler, messages: messages)
+        webView.immersive = true
+        webView.navigationDelegate = self
+        webView.load(URLRequest(url: ReaderSchemeHandler.readerURL))
+        spare = Spare(webView: webView, schemeHandler: schemeHandler, messages: messages)
+    }
+
+    func take() -> Spare? {
+        defer { spare = nil }
+        return spare
+    }
+
+    /// Prepares the next page shortly after `delay`, once whatever is on screen has settled.
+    func prepare(after delay: Duration) {
+        Task {
+            try? await Task.sleep(for: delay)
+            prepare()
+        }
+    }
+
+    // iOS may end a waiting page's process to free memory: drop it, and load one when next needed.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if spare?.webView === webView { spare = nil }
     }
 }

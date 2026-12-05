@@ -7,7 +7,8 @@ import Foundation
 /// the annotations later. Lines are 1-based there, as an editor shows them.
 nonisolated struct AnnotationExport: Codable, Equatable, Sendable {
     static let formatID = "com.zhizhengyeo.margarine.annotations"
-    static let currentVersion = 1
+    /// 2 added tags and paragraph numbers; version 1 files still read.
+    static let currentVersion = 2
 
     enum Scope: String, Codable, Sendable { case document, folder }
 
@@ -46,6 +47,30 @@ nonisolated struct AnnotationExport: Codable, Equatable, Sendable {
         var note: String
         var createdAt: Date
         var modifiedAt: Date
+        /// The reader's tags, without "#". Missing in version 1.
+        var tags: [String]? = nil
+        /// "¶12": the paragraph number under its heading, when known.
+        var paragraph: Int? = nil
+    }
+
+    /// How the Markdown export groups entries within each document.
+    enum Grouping: String, CaseIterable, Codable, Sendable {
+        case heading, date, tag
+        var label: String {
+            switch self {
+            case .heading: "By Heading"
+            case .date: "By Date"
+            case .tag: "By Tag"
+            }
+        }
+    }
+
+    struct MarkdownOptions: Sendable {
+        var grouping: Grouping = .heading
+        /// A link from each entry back to its place (`margarine://open?…`, see DeepLink).
+        var links = true
+        /// YAML front matter (title, folder, date…), which note apps such as Obsidian read as properties.
+        var frontMatter = true
     }
 
     var format = AnnotationExport.formatID
@@ -89,17 +114,19 @@ extension AnnotationExport {
 // MARK: - Markdown
 
 extension AnnotationExport {
-    /// Human-readable: grouped by document, then by heading; each highlight as a block quote with its
-    /// colour and date, the note below, and a link from each document to its file (relative to the
-    /// folder root, so the links work when the export is saved there).
-    func markdown(locale: Locale = .autoupdatingCurrent, timeZone: TimeZone = .autoupdatingCurrent) -> String {
+    /// Human-readable: YAML front matter, then grouped by document and by heading (or date or tag);
+    /// each highlight as a block quote with its colour and date, the note below, a link back to its
+    /// place, and a link from each document to its file (relative to the folder root, so the links
+    /// work when the export is saved there).
+    func markdown(locale: Locale = .autoupdatingCurrent, timeZone: TimeZone = .autoupdatingCurrent,
+                  options: MarkdownOptions = .init()) -> String {
         let dateStyle = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: timeZone)
         let dayStyle = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, timeZone: timeZone)
         var out: [String] = []
 
         let all = documents.flatMap(\.annotations)
+        let bookmarkCount = all.filter { $0.kind == "bookmark" }.count
         let highlights = all.filter { $0.kind != "bookmark" }
-        let bookmarkCount = all.count - highlights.count
         let notes = highlights.filter { !$0.note.isEmpty }.count
         var counts: [String] = []
         if !highlights.isEmpty || bookmarkCount == 0 {
@@ -107,8 +134,13 @@ extension AnnotationExport {
             counts.append(Self.plural(highlights.count, "highlight") + noteText)
         }
         if bookmarkCount > 0 { counts.append(Self.plural(bookmarkCount, "bookmark")) }
-        let total = counts.joined(separator: " and ")
+        let total = counts.count > 1 ? counts.dropLast().joined(separator: ", ") + " and " + counts.last! : counts.joined()
         let exported = "Exported from Margarine on \(exportedAt.formatted(dayStyle))."
+
+        if options.frontMatter {
+            out.append(contentsOf: yaml(timeZone: timeZone))
+            out.append("")
+        }
 
         switch scope {
         case .document:
@@ -142,23 +174,13 @@ extension AnnotationExport {
                 }
                 out.append(Self.link(document.path))
             }
-            var currentHeading: String?? = .none
-            for item in document.annotations {
-                if currentHeading != .some(item.heading) {
-                    currentHeading = .some(item.heading)
-                    if let heading = item.heading {
-                        out.append("")
-                        out.append("\(sectionLevel) \(Self.escapeHeading(heading))")
-                    }
-                }
-                out.append("")
-                out.append(contentsOf: Self.blockQuote(item.quote))
-                out.append("")
-                out.append("*\(Self.meta(item, dateStyle: dateStyle, dayStyle: dayStyle))*")
-                let note = item.note.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !note.isEmpty {
+            for section in Self.sections(document.annotations, by: options.grouping, dayStyle: dayStyle) {
+                if let title = section.title {
                     out.append("")
-                    out.append((item.kind == "bookmark" ? "**Label:** " : "**Note:** ") + Self.hardBreaks(note))
+                    out.append("\(sectionLevel) \(Self.escapeHeading(title))")
+                }
+                for item in section.items {
+                    out.append(contentsOf: entry(item, in: document, options: options, dateStyle: dateStyle, dayStyle: dayStyle))
                 }
             }
         }
@@ -166,15 +188,92 @@ extension AnnotationExport {
         return out.joined(separator: "\n")
     }
 
-    private static func meta(_ item: Item, dateStyle: Date.FormatStyle, dayStyle: Date.FormatStyle) -> String {
-        let what = item.kind == "bookmark"
-            ? "Bookmark"
-            : "\(HighlightColorName.name(item.color)) highlight"
-        var parts = [what, item.createdAt.formatted(dateStyle)]
+    /// Entries in sections: runs under the same heading (in reading order), days (oldest first), or
+    /// tags (alphabetical, then untagged; an entry with two tags is under both).
+    static func sections(_ items: [Item], by grouping: Grouping, dayStyle: Date.FormatStyle) -> [(title: String?, items: [Item])] {
+        switch grouping {
+        case .heading:
+            var out: [(title: String?, items: [Item])] = []
+            for item in items {
+                if let last = out.last, last.title == item.heading { out[out.count - 1].items.append(item) }
+                else { out.append((item.heading, [item])) }
+            }
+            return out
+        case .date:
+            var out: [(title: String?, items: [Item])] = []
+            for item in items.sorted(by: { $0.createdAt < $1.createdAt }) {
+                let day = item.createdAt.formatted(dayStyle)
+                if let last = out.last, last.title == day { out[out.count - 1].items.append(item) }
+                else { out.append((day, [item])) }
+            }
+            return out
+        case .tag:
+            let tags = Set(items.flatMap { $0.tags ?? [] }).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            var out: [(title: String?, items: [Item])] = tags.map { tag in ("#" + tag, items.filter { ($0.tags ?? []).contains(tag) }) }
+            let untagged = items.filter { ($0.tags ?? []).isEmpty }
+            if !untagged.isEmpty { out.append((tags.isEmpty ? nil : "Untagged", untagged)) }
+            return out
+        }
+    }
+
+    private func entry(_ item: Item, in document: Document, options: MarkdownOptions,
+                       dateStyle: Date.FormatStyle, dayStyle: Date.FormatStyle) -> [String] {
+        var parts: [String] = []
+        if let n = item.paragraph, n > 0 { parts.append("¶\(n)") }
+        switch item.kind {
+        case "bookmark": parts.append("Bookmark")
+        default: parts.append("\(HighlightColorName.name(item.color)) highlight")
+        }
+        if let tags = item.tags, !tags.isEmpty { parts.append(tags.map { "#" + $0 }.joined(separator: " ")) }
+        parts.append(item.createdAt.formatted(dateStyle))
         if item.modifiedAt.timeIntervalSince(item.createdAt) > 60 {
             parts.append("edited \(item.modifiedAt.formatted(dayStyle))")
         }
-        return parts.joined(separator: " · ")
+        if options.links {
+            let url = DeepLink(folderID: folder.id, folderName: folder.name, path: document.path,
+                               line: max(0, item.line - 1), annotationID: item.id).url
+            parts.append("[Open](<\(url.absoluteString)>)")
+        }
+        let note = item.note.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var out = [""]
+        out.append(contentsOf: Self.blockQuote(item.quote))
+        out.append("")
+        out.append("*" + parts.joined(separator: " · ") + "*")
+        if !note.isEmpty {
+            out.append("")
+            out.append((item.kind == "bookmark" ? "**Label:** " : "**Note:** ") + Self.hardBreaks(note))
+        }
+        return out
+    }
+
+    /// YAML front matter: what the export is of, for note apps' properties and search.
+    private func yaml(timeZone: TimeZone) -> [String] {
+        let day = Date.ISO8601FormatStyle(timeZone: timeZone).year().month().day()
+        var lines = ["---"]
+        switch scope {
+        case .document:
+            let document = documents.first
+            lines.append("title: \(Self.yamlString(document?.title ?? folder.name))")
+            if let authors = document?.authors, !authors.isEmpty {
+                lines.append("author: [\(authors.map(Self.yamlString).joined(separator: ", "))]")
+            }
+            if let path = document?.path { lines.append("source: \(Self.yamlString(path))") }
+        case .folder:
+            lines.append("title: \(Self.yamlString(folder.name))")
+        }
+        lines.append("folder: \(Self.yamlString(folder.name))")
+        lines.append("exported: \(exportedAt.formatted(day))")
+        lines.append("annotations: \(count)")
+        lines.append("generator: \(Self.yamlString("\(app.name) \(app.version)"))")
+        lines.append("---")
+        return lines
+    }
+
+    static func yamlString(_ text: String) -> String {
+        let escaped = text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: " ")
+        return "\"\(escaped)\""
     }
 
     private static func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
@@ -264,6 +363,139 @@ extension AnnotationExport {
     }
 }
 
+// MARK: - W3C Web Annotation
+
+extension AnnotationExport {
+    /// The W3C Web Annotation data model (JSON-LD): an AnnotationCollection whose items each have a
+    /// TextQuoteSelector (the passage with the text before and after it) and a line FragmentSelector
+    /// (RFC 5147) on the file's path relative to the folder. Tools that understand Web Annotations
+    /// (Hypothesis-style quote anchoring) can re-find the passages; Margarine can import it back.
+    func webAnnotations() throws -> Data {
+        let iso = ISO8601DateFormatter()
+        var items: [[String: Any]] = []
+        for document in documents {
+            for item in document.annotations {
+                var body: [[String: Any]] = []
+                let note = item.note.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !note.isEmpty {
+                    body.append(["type": "TextualBody", "value": note, "purpose": "commenting", "format": "text/markdown"])
+                }
+                for tag in item.tags ?? [] { body.append(["type": "TextualBody", "value": tag, "purpose": "tagging"]) }
+                // The highlight colour.
+                body.append(["type": "TextualBody", "value": item.color, "purpose": "classifying"])
+                let selectors: [[String: Any]] = [
+                    ["type": "TextQuoteSelector", "exact": item.quote, "prefix": item.prefix, "suffix": item.suffix],
+                    ["type": "FragmentSelector", "conformsTo": "http://tools.ietf.org/rfc/rfc5147",
+                     "value": "line=\(max(0, item.line - 1))"],
+                ]
+                var annotation: [String: Any] = [
+                    "id": "urn:uuid:\(item.id.uuidString.lowercased())",
+                    "type": "Annotation",
+                    "motivation": item.kind == "bookmark" ? "bookmarking" : "highlighting",
+                    "created": iso.string(from: item.createdAt),
+                    "modified": iso.string(from: item.modifiedAt),
+                    "target": ["source": document.path, "selector": selectors] as [String: Any],
+                    "body": body,
+                ]
+                if let heading = item.heading { annotation["margarine:heading"] = heading }
+                if let paragraph = item.paragraph, paragraph > 0 { annotation["margarine:paragraph"] = paragraph }
+                annotation["margarine:kind"] = item.kind
+                items.append(annotation)
+            }
+        }
+        let collection: [String: Any] = [
+            "@context": ["http://www.w3.org/ns/anno.jsonld", ["margarine": "https://margarine.app/ns#"]],
+            "id": "urn:uuid:\(folder.id.uuidString.lowercased())",
+            "type": "AnnotationCollection",
+            "label": scope == .document ? (documents.first?.title ?? folder.name) : folder.name,
+            "generator": ["type": "Software", "name": "\(app.name) \(app.version)"],
+            "generated": iso.string(from: exportedAt),
+            "total": items.count,
+            "first": ["type": "AnnotationPage", "items": items] as [String: Any],
+        ]
+        return try JSONSerialization.data(withJSONObject: collection, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    }
+}
+
+// MARK: - Import
+
+extension AnnotationExport {
+    struct Imported: Equatable, Sendable {
+        var path: String
+        var item: Item
+    }
+
+    enum ImportError: LocalizedError {
+        case notAnExport
+        var errorDescription: String? {
+            "This file isn’t a Margarine export. Choose a JSON or Web Annotation file that Margarine exported."
+        }
+    }
+
+    /// The annotations in a JSON export (Margarine's own, any version) or a Web Annotation export.
+    static func importItems(from data: Data) throws -> [Imported] {
+        if let export = try? decode(data), export.format == formatID {
+            return export.documents.flatMap { doc in doc.annotations.map { Imported(path: doc.path, item: retiringPointNote($0)) } }
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw ImportError.notAnExport }
+        let list: [[String: Any]]
+        if let first = object["first"] as? [String: Any], let items = first["items"] as? [[String: Any]] {
+            list = items
+        } else if let items = object["items"] as? [[String: Any]] {
+            list = items
+        } else if (object["type"] as? String) == "Annotation" {
+            list = [object]
+        } else {
+            throw ImportError.notAnExport
+        }
+        let iso = ISO8601DateFormatter()
+        let out = list.compactMap { a -> Imported? in
+            guard let target = a["target"] as? [String: Any], let path = target["source"] as? String,
+                  let selectors = target["selector"] as? [[String: Any]],
+                  let quote = selectors.first(where: { $0["type"] as? String == "TextQuoteSelector" }),
+                  let exact = quote["exact"] as? String else { return nil }
+            let rawID = (a["id"] as? String ?? "").replacingOccurrences(of: "urn:uuid:", with: "")
+            let bodies = (a["body"] as? [[String: Any]]) ?? ((a["body"] as? [String: Any]).map { [$0] } ?? [])
+            func bodyValues(_ purpose: String) -> [String] {
+                bodies.filter { $0["purpose"] as? String == purpose }.compactMap { $0["value"] as? String }
+            }
+            let motivation = a["motivation"] as? String
+            // Anything that isn't a bookmark is a highlight, with its comment as the note.
+            let kind = a["margarine:kind"] as? String ?? (motivation == "bookmarking" ? "bookmark" : "highlight")
+            let line = selectors.first(where: { $0["type"] as? String == "FragmentSelector" })
+                .flatMap { ($0["value"] as? String)?.split(separator: "=").last.flatMap { Int($0) } } ?? 0
+            let created = (a["created"] as? String).flatMap(iso.date(from:)) ?? Date()
+            return Imported(path: path, item: retiringPointNote(Item(
+                id: UUID(uuidString: rawID) ?? UUID(),
+                kind: kind,
+                color: bodyValues("classifying").first ?? "yellow",
+                quote: exact,
+                prefix: quote["prefix"] as? String ?? "",
+                suffix: quote["suffix"] as? String ?? "",
+                line: line + 1,
+                heading: a["margarine:heading"] as? String,
+                note: bodyValues("commenting").first ?? "",
+                createdAt: created,
+                modifiedAt: (a["modified"] as? String).flatMap(iso.date(from:)) ?? created,
+                tags: bodyValues("tagging"),
+                paragraph: a["margarine:paragraph"] as? Int
+            )))
+        }
+        if out.isEmpty && !list.isEmpty { throw ImportError.notAnExport }
+        return out
+    }
+
+    /// Margarine briefly had "pinned notes" (kind "note": a note at a place, its quote the first words
+    /// there). They are read as bookmarks labelled with the note, so nothing written in one is lost.
+    static func retiringPointNote(_ item: Item) -> Item {
+        guard item.kind == "note" else { return item }
+        var out = item
+        out.kind = "bookmark"
+        out.color = "yellow"
+        return out
+    }
+}
+
 /// Display names for the stored colour identifiers (kept here so the export stays UI-free).
 nonisolated enum HighlightColorName {
     static func name(_ id: String) -> String { id.prefix(1).uppercased() + id.dropFirst() }
@@ -283,7 +515,7 @@ nonisolated enum MarkdownOutline {
     static func headings(in text: String) -> [Heading] {
         let lines = sourceLines(text)
         var out: [Heading] = []
-        var i = frontMatterEnd(lines) ?? 0
+        var i = FrontMatter.end(of: lines) ?? 0
         var fence: (char: Character, count: Int)?
         var paragraphStart: Int?
 
@@ -354,11 +586,6 @@ nonisolated enum MarkdownOutline {
         return text.split(separator: "\n", omittingEmptySubsequences: false).map { line in
             line.last == "\r" ? line.dropLast() : line
         }
-    }
-
-    /// The line after closing front matter, if the file starts with it (matches the reader's rule).
-    private static func frontMatterEnd(_ lines: [Substring]) -> Int? {
-        FrontMatter.end(of: lines)
     }
 
     private static func setextLevel(_ body: Substring) -> Int? {

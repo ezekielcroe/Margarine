@@ -101,6 +101,19 @@
 :root[data-font='sans'] { --font: -apple-system, system-ui, 'Helvetica Neue', sans-serif; }
 :root[data-font='rounded'] { --font: ui-rounded, -apple-system, system-ui, sans-serif; }
 :root[data-font='mono'] { --font: ui-monospace, 'SF Mono', Menlo, monospace; }
+:root[data-font='charter'] { --font: Charter, ui-serif, Georgia, serif; }
+:root[data-font='athelas'] { --font: Athelas, ui-serif, Georgia, serif; }
+:root[data-font='palatino'] { --font: Palatino, 'Palatino Linotype', ui-serif, serif; }
+:root[data-font='georgia'] { --font: Georgia, ui-serif, serif; }
+:root[data-font='seravek'] { --font: Seravek, -apple-system, system-ui, sans-serif; }
+:root[data-font='avenir'] { --font: 'Avenir Next', Avenir, -apple-system, system-ui, sans-serif; }
+:root[data-font='verdana'] { --font: Verdana, -apple-system, system-ui, sans-serif; }
+
+/* Increase Contrast (iOS accessibility): darker text, stronger rules and links on every theme. */
+:root[data-contrast='1'] { --fg: #000; --muted: #4a453c; --rule: #a59c8a; --link: #6b3d00; }
+:root[data-contrast='1'][data-theme='sepia'] { --fg: #1f170d; --muted: #4f4331; --rule: #a08f6e; --link: #5e3300; }
+:root[data-contrast='1'][data-theme='dark'] { --fg: #fff; --muted: #cfc8ba; --rule: #6b665c; --link: #ffd08a; }
+:root[data-contrast='1'][data-theme='black'] { --fg: #fff; --muted: #cfc8ba; --rule: #5c5850; --link: #ffd08a; }
 
 * { box-sizing: border-box; }
 
@@ -122,20 +135,63 @@ body {
   overflow-wrap: break-word;
 }
 
-:root[data-justify='1'] #content p,
-:root[data-justify='1'] #content li {
+/* Typography. WebKit breaks lines one at a time; `pretty` lets it look across the whole paragraph
+   to even out line lengths and avoid a lone word on the last line. Opening quotes and closing
+   punctuation hang into the margin so the text edge looks straight. */
+#content p, #content li, #content blockquote, #content td, #content th, .mg-popover-body {
+  text-wrap: pretty;
+}
+#content { hanging-punctuation: first allow-end last; }
+
+/* Justify only where lines are long enough (reader.js sets data-ragged on short lines), with
+   hyphenation that never breaks short words and never stacks more than two hyphens. */
+:root[data-justify='1']:not([data-ragged='1']) #content p,
+:root[data-justify='1']:not([data-ragged='1']) #content li {
   text-align: justify;
   hyphens: auto;
   -webkit-hyphens: auto;
+  hyphenate-limit-chars: 6 3 3;
+  -webkit-hyphenate-limit-before: 3;
+  -webkit-hyphenate-limit-after: 3;
+  -webkit-hyphenate-limit-lines: 2;
 }
+
+/* Indented paragraphs instead of space between them (never both). */
+:root[data-indent='1'] #content > p,
+:root[data-indent='1'] #content blockquote > p { margin-bottom: 0; }
+:root[data-indent='1'] #content > p + p,
+:root[data-indent='1'] #content blockquote > p + p { text-indent: 1.5em; }
+:root[data-indent='1'] #content > p:has(+ :not(p)),
+:root[data-indent='1'] #content blockquote > p:last-child { margin-bottom: 0.9em; }
+
+/* Paragraph numbers in the gutter (reader.js sets data-pn and --pn-shift, the block's indent).
+   Blocks that scroll sideways (tables, code, maths) would clip a number, so they show none. */
+:root[data-pn='1'] #content [data-pn]:not(.mg-table-wrap, pre, .mg-math, .mg-html)::before {
+  content: attr(data-pn);
+  float: left;
+  width: calc(var(--size) * 1.5);
+  margin-left: calc(-1 * var(--size) * 1.5 - 10px - var(--pn-shift, 0px));
+  text-align: right;
+  text-indent: 0;
+  font: 500 calc(var(--size) * 0.58) / calc(var(--size) * var(--lh)) -apple-system, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  opacity: 0.8;
+  -webkit-user-select: none;
+  user-select: none;
+  pointer-events: none;
+}
+:root[data-pn='1'][data-mode='scroll'] #content { --pad-l: max(40px, var(--sal)); }
 
 /* ------------------------------------------------------------ scroll mode */
 
 :root[data-mode='scroll'] #content {
-  max-width: calc(var(--measure) + 48px);
+  /* The line length plus the side padding below, so lines are exactly --measure wide at most. */
+  --pad-l: max(24px, var(--sal));
+  max-width: calc(var(--measure) + var(--pad-l) + max(24px, var(--sar)));
   margin: 0 auto;
   /* Top padding clears the navigation bar, which overlays the page when controls are shown. */
-  padding: max(calc(var(--sat) + 64px), calc(var(--cut-top) + 16px)) max(24px, var(--sar)) 32px max(24px, var(--sal));
+  padding: max(calc(var(--sat) + 64px), calc(var(--cut-top) + 16px)) max(24px, var(--sar)) 32px var(--pad-l);
 }
 
 #endcard {
@@ -254,6 +310,13 @@ body {
 }
 :root[data-mode='fragment'] pre.mg-code { overflow: visible; }
 :root[data-mode='fragment'] img { max-width: none; width: 100%; }
+
+/* Fit to width: the block keeps to the screen. Cells wrap between words and code lines wrap; what
+   still can't fit is scaled down by fitFragment in reader.js. */
+:root[data-mode='fragment'][data-fit='1'] #content { width: auto; min-width: 0; }
+:root[data-mode='fragment'][data-fit='1'] th,
+:root[data-mode='fragment'][data-fit='1'] td { overflow-wrap: break-word; }
+:root[data-mode='fragment'][data-fit='1'] pre.mg-code code { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* --------------------------------------------------------------- content */
 
@@ -550,3 +613,43 @@ details.mg-callout > summary { cursor: pointer; padding-bottom: 0.5em; }
 #content .mg-tb-extra dt { font-weight: 600; }
 #content .mg-tb-extra dd { margin: 0; white-space: pre-line; }
 #content .mg-tb-source a { color: var(--link); }
+
+/* ------------------------------------------------------------ footnotes */
+
+/* A footnote opens over the page where its number was tapped (built by reader.js). */
+.mg-popover {
+  position: fixed;
+  z-index: 20;
+  max-height: 46vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px 16px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.22), 0 2px 8px rgba(0, 0, 0, 0.12);
+  font-size: calc(var(--size) * 0.9);
+  line-height: 1.5;
+}
+.mg-popover[hidden] { display: none; }
+.mg-popover:focus { outline: none; }
+.mg-popover-label {
+  margin: 0 0 6px;
+  font: 600 12px/1.4 -apple-system, system-ui, sans-serif;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+.mg-popover-body > :first-child { margin-top: 0; }
+.mg-popover-body > :last-child { margin-bottom: 0; }
+.mg-popover-body p { margin: 0 0 0.6em; }
+.mg-popover-body a { color: var(--link); }
+.mg-popover-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+.mg-popover-go {
+  min-height: 36px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: 600 14px -apple-system, system-ui, sans-serif;
+}

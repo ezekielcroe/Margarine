@@ -5,7 +5,7 @@ aliases: [Obsidian sample]
 
 # Obsidian-style note
 
-Markdown comes in flavours. This file uses Obsidian’s, and Margarine noticed: the label at the bottom of the screen should say **Obsidian**. Tap it to see why it decided that, or to choose a different flavour.
+Markdown comes in flavours. This file uses Obsidian’s, and Margarine noticed: open **Aa** and **Markdown flavour** should say **Obsidian**. Tap it to see why Margarine decided that, or to choose a different flavour.
 
 Obsidian adds a few things to standard Markdown:
 

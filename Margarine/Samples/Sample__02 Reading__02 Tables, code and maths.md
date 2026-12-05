@@ -73,4 +73,4 @@ $$
 
 Footnotes work too.[^1]
 
-[^1]: Tap the number to jump here, and the arrow to jump back.
+[^1]: Tap a footnote’s number to read it over the page. “Go to note” jumps down here, and the arrow or Back takes you back.

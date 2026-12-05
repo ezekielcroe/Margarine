@@ -1,0 +1,111 @@
+import SwiftUI
+
+// MARK: - Files in the folder
+
+struct NavigatorList: View {
+    let nodes: [DocNode]
+    let documents: [String]
+    let currentPath: String?
+    let states: [String: DocumentState]
+    /// Front-matter titles to show under file names (only when the reader turned that on).
+    var subtitles: [String: String] = [:]
+    let onSelect: (String) -> Void
+
+    @State private var query = ""
+    @State private var collapsed: Set<String> = []
+
+    var body: some View {
+        List {
+            if query.isEmpty {
+                ForEach(nodes) { node in
+                    NodeRows(node: node, currentPath: currentPath, states: states, subtitles: subtitles, collapsed: $collapsed, onSelect: onSelect)
+                }
+            } else {
+                let matches = documents.filter { $0.localizedStandardContains(query) || (subtitles[$0]?.localizedStandardContains(query) ?? false) }
+                if matches.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                } else {
+                    ForEach(matches, id: \.self) { path in
+                        Button { onSelect(path) } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(FolderScanner.title(forFileName: (path as NSString).lastPathComponent))
+                                    .foregroundStyle(Color.primary)
+                                if let subtitle = subtitles[path] {
+                                    Text(subtitle)
+                                        .font(.footnote)
+                                        .foregroundStyle(Color.secondary)
+                                        .lineLimit(2)
+                                }
+                                if path.contains("/") {
+                                    Text((path as NSString).deletingLastPathComponent)
+                                        .font(.caption)
+                                        .foregroundStyle(Color.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a file")
+    }
+}
+
+private struct NodeRows: View {
+    let node: DocNode
+    let currentPath: String?
+    let states: [String: DocumentState]
+    let subtitles: [String: String]
+    @Binding var collapsed: Set<String>
+    let onSelect: (String) -> Void
+
+    var body: some View {
+        if node.isFolder {
+            DisclosureGroup(isExpanded: Binding(
+                get: { !collapsed.contains(node.id) },
+                set: { expanded in if expanded { collapsed.remove(node.id) } else { collapsed.insert(node.id) } }
+            )) {
+                ForEach(node.children ?? []) { child in
+                    NodeRows(node: child, currentPath: currentPath, states: states, subtitles: subtitles, collapsed: $collapsed, onSelect: onSelect)
+                }
+            } label: {
+                Label(node.name, systemImage: "folder")
+            }
+        } else {
+            Button { onSelect(node.id) } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(node.title)
+                            .foregroundStyle(Color.primary)
+                            .fontWeight(node.id == currentPath ? .semibold : .regular)
+                        if let subtitle = subtitles[node.id] {
+                            Text(subtitle)
+                                .font(.footnote)
+                                .foregroundStyle(Color.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    Spacer()
+                    status
+                }
+            }
+            .listRowBackground(node.id == currentPath ? Color.accentColor.opacity(0.12) : nil)
+        }
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        if let state = states[node.id] {
+            if state.finished {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.secondary)
+                    .accessibilityLabel("Read")
+            } else if state.line >= 0 {
+                Text("\(Int((state.progress * 100).rounded()))%")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Color.secondary)
+                    .accessibilityLabel("In progress")
+            }
+        }
+    }
+}

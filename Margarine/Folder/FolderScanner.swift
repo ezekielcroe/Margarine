@@ -33,6 +33,16 @@ nonisolated enum FolderScanner {
         markdownExtensions.contains((name as NSString).pathExtension.lowercased())
     }
 
+    /// What to read when `path` has gone from the folder: the next document after it in the old
+    /// reading order that is still there, else the nearest one before it, else the first one left.
+    static func replacement(for path: String, previousOrder: [String], remaining: [String]) -> String? {
+        let present = Set(remaining)
+        guard let index = previousOrder.firstIndex(of: path) else { return remaining.first }
+        let after = previousOrder[(index + 1)...]
+        let before = previousOrder[..<index].reversed()
+        return after.first(where: present.contains) ?? before.first(where: present.contains) ?? remaining.first
+    }
+
     static func title(forFileName name: String) -> String {
         isMarkdown(name) ? (name as NSString).deletingPathExtension : name
     }
@@ -99,9 +109,25 @@ nonisolated enum DocumentLoader {
     }
 
     static func readText(at url: URL) throws -> String {
-        let data = try readData(at: url)
+        decodeText(try readData(at: url))
+    }
+
+    /// UTF-8 (nearly every Markdown file), UTF-16 when the bytes say so, else Windows-1252, the usual
+    /// encoding of older Western text files (a superset of Latin-1).
+    static func decodeText(_ data: Data) -> String {
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]),
+           let text = String(data: data, encoding: .utf16) { return text }
         if let text = String(data: data, encoding: .utf8) { return text }
-        if let text = String(data: data, encoding: .utf16) { return text }
+        // UTF-16 without a byte-order mark: text in 8-bit encodings never contains zero bytes.
+        if data.contains(0) {
+            let bytes = Array(data)
+            let zerosAtOdd = stride(from: 1, to: bytes.count, by: 2).filter { bytes[$0] == 0 }.count
+            let zerosAtEven = stride(from: 0, to: bytes.count, by: 2).filter { bytes[$0] == 0 }.count
+            if let text = String(data: data, encoding: zerosAtOdd >= zerosAtEven ? .utf16LittleEndian : .utf16BigEndian) {
+                return text
+            }
+        }
+        if let text = String(data: data, encoding: .windowsCP1252) { return text }
         return String(decoding: data, as: UTF8.self)
     }
 }

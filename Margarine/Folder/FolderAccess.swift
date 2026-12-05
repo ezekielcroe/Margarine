@@ -26,11 +26,23 @@ enum FolderAccess {
         return (url, stale)
     }
 
-    static let sampleFolderName = "Welcome to Margarine"
+    /// The file a page may load from the open folder (`margarine://folder/<path>`), or `nil` when the
+    /// path is empty or leads outside the folder the user chose.
+    static func file(atRelativePath path: String, in root: URL) -> URL? {
+        let root = root.standardizedFileURL
+        let relative = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !relative.isEmpty else { return nil }
+        let candidate = root.appending(path: relative).standardizedFileURL
+        let rootPath = root.path(percentEncoded: false)
+        guard candidate.path(percentEncoded: false).hasPrefix(rootPath.hasSuffix("/") ? rootPath : rootPath + "/") else { return nil }
+        return candidate
+    }
+
+    nonisolated static let sampleFolderName = "Welcome to Margarine"
 
     /// Sample documents ship in the bundle as `Sample__<dir>__<file>.md` (the resource build
     /// flattens folders) and are unpacked into Application Support on each launch.
-    static func installSamples() throws -> URL {
+    nonisolated static func installSamples() throws -> URL {
         let fm = FileManager.default
         let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         let root = support.appending(path: "Samples", directoryHint: .isDirectory)
@@ -53,7 +65,7 @@ enum FolderAccess {
         return root
     }
 
-    private static func bundleFiles() -> [URL] {
+    nonisolated private static func bundleFiles() -> [URL] {
         guard let enumerator = FileManager.default.enumerator(at: Bundle.main.bundleURL, includingPropertiesForKeys: nil) else { return [] }
         return enumerator.compactMap { $0 as? URL }
     }

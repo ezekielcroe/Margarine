@@ -31,6 +31,29 @@ nonisolated struct RenderInfo: Decodable, Equatable, Sendable {
     var title: String?
     var meta: DocumentMeta?
     var unattached: [String]
+    /// Each attached annotation's paragraph number, by id.
+    var paras: [String: Int]?
+}
+
+/// Where the reader is, as an address that stays the same at any size: the nearest heading above
+/// and the paragraph number under it, plus how much text is left (for progress and time left).
+nonisolated struct ReaderAddress: Decodable, Equatable, Sendable {
+    /// Empty before the first heading.
+    var heading: String
+    var headingLine: Int
+    /// 0 on a heading itself.
+    var para: Int
+    var wordsLeft: Int
+    var totalWords: Int
+
+    /// "The Harbour · ¶12", or "¶12" before any heading.
+    var label: String {
+        let para = para > 0 ? "¶\(para)" : ""
+        return [heading, para].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// Minutes of reading left, at an average 230 words a minute.
+    var minutesLeft: Int { Int((Double(wordsLeft) / 230).rounded(.up)) }
 }
 
 /// A document's front matter as the reader page parsed it (see `describeFrontMatter` in md-plugins.js).
@@ -79,7 +102,8 @@ enum ReaderEvent {
     case open(path: String, fragment: String?)
     case external(URL)
     case annotationTapped(UUID)
-    case annotationsPainted(unattached: [UUID])
+    case annotationsPainted(unattached: [UUID], paras: [UUID: Int])
+    case footnoteBack(fragment: String)
     case expand(ExpandedBlock)
     case copy(String)
     case missingLink(String)
@@ -119,10 +143,24 @@ nonisolated struct InsetsPayload: Encodable, Equatable, Sendable {
     var cutoutBottom: Double = 0
 }
 
+nonisolated struct FindAtPayload: Encodable, Sendable {
+    var query: String
+    var line: Int
+}
+
+struct LineFit: Equatable {
+    var characters: Int
+    var columns: Int
+    /// Lines are too short to justify well, so they are set ragged-right whatever Justify says.
+    var ragged: Bool = false
+}
+
 nonisolated struct FragmentPayload: Encodable, Sendable {
     var html: String
     var kind: String
     var settings: ReaderSettingsPayload
+    /// Keep the block to the screen's width instead of scrolling across it.
+    var fit: Bool
 }
 
 /// Owns one reader web view: queues calls until the page is ready, and turns page
@@ -136,15 +174,22 @@ final class ReaderController: NSObject {
     var isPaged = false
     var selectionActive = false
     var lastPosition: ReaderPosition?
+    /// The reading position as an address ("Heading · ¶12"), with words left.
+    var address: ReaderAddress?
+    /// A footnote is open over the page.
+    var popoverOpen = false
     /// Bookmarks on the current page (paged) or in view (scroll).
     var visibleBookmarks: [UUID] = []
     /// Find in page: number of matches (capped; `findHasMore` when there are more) and the current one.
     var findCount = 0
     var findIndex = -1
     var findHasMore = false
+    /// How many characters a line holds at the page's current width before the line length setting
+    /// narrows it, and how many columns (pages side by side) share that width. Nil until laid out.
+    var lineFit: LineFit?
 
     @ObservationIgnored var onEvent: ((ReaderEvent) -> Void)?
-    @ObservationIgnored let schemeHandler = ReaderSchemeHandler()
+    @ObservationIgnored var schemeHandler = ReaderSchemeHandler()
     @ObservationIgnored private weak var webView: WKWebView?
     @ObservationIgnored private var isReady = false
     @ObservationIgnored private var queue: [String] = []
@@ -200,7 +245,7 @@ final class ReaderController: NSObject {
 
     // MARK: Messages from the page
 
-    fileprivate func receive(_ body: Any) {
+    func receive(_ body: Any) {
         guard let dict = body as? [String: Any], let type = dict["type"] as? String else { return }
         switch type {
         case "ready":
@@ -222,7 +267,18 @@ final class ReaderController: NSObject {
             isPaged = dict["paged"] as? Bool ?? false
             let marks = (dict["marks"] as? [String] ?? []).compactMap(UUID.init(uuidString:))
             if marks != visibleBookmarks { visibleBookmarks = marks }
+            let address = (dict["address"] as? [String: Any]).flatMap { decode(ReaderAddress.self, $0) }
+            if address != self.address { self.address = address }
             onEvent?(.position(position, progress: progress, byUser: dict["user"] as? Bool ?? false))
+        case "layout":
+            if let chars = dict["fit"] as? Int {
+                lineFit = LineFit(characters: chars, columns: dict["columns"] as? Int ?? 1,
+                                  ragged: dict["ragged"] as? Bool ?? false)
+            }
+        case "popover":
+            popoverOpen = dict["open"] as? Bool ?? false
+        case "footnoteBack":
+            onEvent?(.footnoteBack(fragment: dict["fragment"] as? String ?? ""))
         case "find":
             findCount = dict["count"] as? Int ?? 0
             findIndex = dict["index"] as? Int ?? -1
@@ -246,7 +302,7 @@ final class ReaderController: NSObject {
             if let id = (dict["id"] as? String).flatMap(UUID.init(uuidString:)) { onEvent?(.annotationTapped(id)) }
         case "annotationsPainted":
             let ids = (dict["unattached"] as? [String] ?? []).compactMap(UUID.init(uuidString:))
-            onEvent?(.annotationsPainted(unattached: ids))
+            onEvent?(.annotationsPainted(unattached: ids, paras: Self.paras(dict["paras"])))
         case "expand":
             if let html = dict["html"] as? String {
                 onEvent?(.expand(ExpandedBlock(kind: dict["kind"] as? String ?? "table", html: html)))
@@ -260,6 +316,14 @@ final class ReaderController: NSObject {
         default:
             break
         }
+    }
+
+    static func paras(_ value: Any?) -> [UUID: Int] {
+        var out: [UUID: Int] = [:]
+        for (key, n) in value as? [String: Any] ?? [:] {
+            if let id = UUID(uuidString: key), let n = n as? Int { out[id] = n }
+        }
+        return out
     }
 
     private func decode<T: Decodable>(_ type: T.Type, _ dict: [String: Any]) -> T? {
@@ -290,16 +354,21 @@ extension ReaderController: WKNavigationDelegate {
     }
 }
 
-/// WKUserContentController retains its handlers; this keeps the controller from leaking.
+/// WKUserContentController retains its handlers; this keeps the controller from leaking. Messages that
+/// arrive before a controller is connected (a page loaded ahead of time) are held until it is.
 final class WeakMessageProxy: NSObject, WKScriptMessageHandler {
-    weak var controller: ReaderController?
+    private weak var controller: ReaderController?
+    private var held: [Any] = []
 
-    init(_ controller: ReaderController) {
+    func connect(_ controller: ReaderController) {
         self.controller = controller
+        let pending = held
+        held.removeAll()
+        pending.forEach(controller.receive)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        controller?.receive(message.body)
+        if let controller { controller.receive(message.body) } else { held.append(message.body) }
     }
 }
 
@@ -326,18 +395,41 @@ final class ReaderSchemeHandler: NSObject, WKURLSchemeHandler {
         return map
     }()
 
+    /// Requests being read, by identity. A task WebKit stops is removed, and must never be answered.
+    private var running: [ObjectIdentifier: any WKURLSchemeTask] = [:]
+
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url else { return fail(task) }
         let fileURL: URL?
         switch url.host() {
         case "app":
-            fileURL = Self.readerFiles[url.lastPathComponent]
+            // Fonts the reader added live in the app's storage, not the bundle (see FontLibrary).
+            let parts = url.pathComponents
+            fileURL = parts.count == 3 && parts[1] == "fonts"
+                ? FontLibrary.fileURL(named: parts[2])
+                : Self.readerFiles[url.lastPathComponent]
         case "folder":
             fileURL = folderFile(for: url)
         default:
             fileURL = nil
         }
-        guard let fileURL, let data = try? DocumentLoader.readData(at: fileURL) else { return fail(task) }
+        guard let fileURL else { return fail(task) }
+        // Off the main thread: an image still in iCloud downloads first, and that must not freeze the app.
+        let id = ObjectIdentifier(task)
+        running[id] = task
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let data = try? DocumentLoader.readData(at: fileURL)
+            await self?.finish(id, url: url, fileURL: fileURL, data: data)
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+        running[ObjectIdentifier(task)] = nil
+    }
+
+    private func finish(_ id: ObjectIdentifier, url: URL, fileURL: URL, data: Data?) {
+        guard let task = running.removeValue(forKey: id) else { return } // stopped meanwhile
+        guard let data else { return fail(task) }
         let mime = UTType(filenameExtension: fileURL.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                                        headerFields: ["Content-Type": mime, "Content-Length": String(data.count)])!
@@ -346,20 +438,12 @@ final class ReaderSchemeHandler: NSObject, WKURLSchemeHandler {
         task.didFinish()
     }
 
-    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
-
     private func fail(_ task: any WKURLSchemeTask) {
         task.didFailWithError(URLError(.fileDoesNotExist))
     }
 
     private func folderFile(for url: URL) -> URL? {
-        guard let root = folderRoot?.standardizedFileURL else { return nil }
-        let relative = url.path(percentEncoded: false).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !relative.isEmpty else { return nil }
-        let candidate = root.appending(path: relative).standardizedFileURL
-        // Never serve anything outside the folder the user chose.
-        let rootPath = root.path(percentEncoded: false)
-        guard candidate.path(percentEncoded: false).hasPrefix(rootPath.hasSuffix("/") ? rootPath : rootPath + "/") else { return nil }
-        return candidate
+        guard let root = folderRoot else { return nil }
+        return FolderAccess.file(atRelativePath: url.path(percentEncoded: false), in: root)
     }
 }
