@@ -9,6 +9,8 @@ final class LibraryFolder {
     /// Security-scoped bookmark to the folder. `nil` for the built-in sample folder.
     var bookmark: Data?
     var isSample: Bool = false
+    /// An EPUB book added on its own rather than a folder.
+    var isBook: Bool = false
     var addedAt: Date = Date()
     var lastOpenedAt: Date?
     var lastDocumentPath: String?

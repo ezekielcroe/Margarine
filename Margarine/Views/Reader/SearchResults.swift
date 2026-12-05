@@ -41,13 +41,13 @@ final class FolderSearchModel {
             var out: [FolderSearch.Document] = []
             var skipped = 0
             for path in paths {
-                let url = root.appending(path: path)
-                if let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus,
+                if let url = DocumentSource.backingFile(path, in: root),
+                   let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus,
                    status != .current {
                     skipped += 1
                     continue
                 }
-                guard let text = try? DocumentLoader.readText(at: url) else { skipped += 1; continue }
+                guard let text = try? DocumentSource.text(path, in: root) else { skipped += 1; continue }
                 let title = MarkdownOutline.title(in: text) ?? titles[path] ?? path
                 out.append(FolderSearch.document(path: path, title: title, text: text))
             }

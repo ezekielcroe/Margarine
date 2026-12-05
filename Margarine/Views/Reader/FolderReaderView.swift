@@ -442,7 +442,8 @@ struct FolderReaderView: View {
                 documents: session.documents,
                 currentPath: session.currentPath,
                 states: documentStates(),
-                subtitles: store.documentPrefs.showFrontMatterTitles ? session.frontMatterTitles : [:]
+                subtitles: store.documentPrefs.showFrontMatterTitles ? session.frontMatterTitles : [:],
+                titles: session.tree?.titles ?? [:]
             ) { path in
                 if dismissOnSelect { sheet = nil }
                 guard path != session.currentPath else { return }
@@ -944,9 +945,25 @@ struct FolderReaderView: View {
         }
     }
 
+    /// A book's chapters are converted to plain Markdown, so the folder's choice (made for its own
+    /// files) doesn't apply to them; the document's own choice still does.
+    private func flavour(for path: String, state: DocumentState) -> String {
+        state.flavourOverride ?? (session.isInBook(path) ? "gfm" : folder.flavourOverride ?? "auto")
+    }
+
     private func open(_ path: String, position: ReaderPosition? = nil, atEnd: Bool = false,
                       fragment: String? = nil, fromStart: Bool = false, pushBack: Bool = false) async {
         if pushBack { recordJump() }
+        var path = path
+        if session.isUnopenedBook(path) {
+            // A book still in iCloud: download it, list its chapters and open the first.
+            showToast("Downloading “\(session.title(for: path))”…")
+            path = await session.downloadBook(path)
+            search.invalidate()
+            if let tree = session.tree {
+                reader.call("setFolder", FolderPayload(files: tree.allPaths, signals: .init(obsidian: tree.hasObsidian)))
+            }
+        }
         do {
             let text = try await session.read(path)
             let state = documentState(for: path)
@@ -966,7 +983,7 @@ struct FolderReaderView: View {
             reader.call("render", RenderPayload(
                 path: path,
                 markdown: text,
-                flavour: state.flavourOverride ?? folder.flavourOverride ?? "auto",
+                flavour: flavour(for: path, state: state),
                 repairs: state.repairsEnabled,
                 position: restore,
                 atEnd: atEnd,
@@ -1160,7 +1177,7 @@ struct FolderReaderView: View {
             pane.controller.call("render", RenderPayload(
                 path: path,
                 markdown: text,
-                flavour: state.flavourOverride ?? folder.flavourOverride ?? "auto",
+                flavour: flavour(for: path, state: state),
                 repairs: state.repairsEnabled,
                 position: position,
                 atEnd: atEnd,

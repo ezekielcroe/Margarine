@@ -19,6 +19,10 @@ xcrun swiftc -swift-version 6 -o "$build/tests" \
   "$app/Models/FrontMatter.swift" \
   "$app/Folder/FolderScanner.swift" \
   "$app/Folder/FolderAccess.swift" \
+  "$app/Folder/ZipArchive.swift" \
+  "$app/Folder/HTMLTree.swift" \
+  "$app/Folder/Epub.swift" \
+  "$app/Folder/EpubMarkdown.swift" \
   "$app/Models/LenientDecoding.swift" \
   Tests/swift/*.swift
 "$build/tests" || result=1

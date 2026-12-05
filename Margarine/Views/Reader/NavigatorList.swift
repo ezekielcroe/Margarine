@@ -9,6 +9,8 @@ struct NavigatorList: View {
     let states: [String: DocumentState]
     /// Front-matter titles to show under file names (only when the reader turned that on).
     var subtitles: [String: String] = [:]
+    /// Titles that aren't file names: books' chapters.
+    var titles: [String: String] = [:]
     let onSelect: (String) -> Void
 
     @State private var query = ""
@@ -21,14 +23,17 @@ struct NavigatorList: View {
                     NodeRows(node: node, currentPath: currentPath, states: states, subtitles: subtitles, collapsed: $collapsed, onSelect: onSelect)
                 }
             } else {
-                let matches = documents.filter { $0.localizedStandardContains(query) || (subtitles[$0]?.localizedStandardContains(query) ?? false) }
+                let matches = documents.filter {
+                    $0.localizedStandardContains(query) || (subtitles[$0]?.localizedStandardContains(query) ?? false)
+                        || (titles[$0]?.localizedStandardContains(query) ?? false)
+                }
                 if matches.isEmpty {
                     ContentUnavailableView.search(text: query)
                 } else {
                     ForEach(matches, id: \.self) { path in
                         Button { onSelect(path) } label: {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(FolderScanner.title(forFileName: (path as NSString).lastPathComponent))
+                                Text(titles[path] ?? FolderScanner.title(forFileName: (path as NSString).lastPathComponent))
                                     .foregroundStyle(Color.primary)
                                 if let subtitle = subtitles[path] {
                                     Text(subtitle)
@@ -70,7 +75,7 @@ private struct NodeRows: View {
                     NodeRows(node: child, currentPath: currentPath, states: states, subtitles: subtitles, collapsed: $collapsed, onSelect: onSelect)
                 }
             } label: {
-                Label(node.name, systemImage: "folder")
+                Label(node.title, systemImage: FolderScanner.isBook(node.name) ? "book.closed" : "folder")
             }
         } else {
             Button { onSelect(node.id) } label: {

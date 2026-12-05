@@ -400,26 +400,33 @@ final class ReaderSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url else { return fail(task) }
-        let fileURL: URL?
+        /// Reads the bytes; the extension gives the type.
+        let read: @Sendable () throws -> Data
+        let fileExtension: String
         switch url.host() {
         case "app":
             // Fonts the reader added live in the app's storage, not the bundle (see FontLibrary).
             let parts = url.pathComponents
-            fileURL = parts.count == 3 && parts[1] == "fonts"
+            guard let fileURL = parts.count == 3 && parts[1] == "fonts"
                 ? FontLibrary.fileURL(named: parts[2])
-                : Self.readerFiles[url.lastPathComponent]
+                : Self.readerFiles[url.lastPathComponent] else { return fail(task) }
+            read = { try DocumentLoader.readData(at: fileURL) }
+            fileExtension = fileURL.pathExtension
         case "folder":
-            fileURL = folderFile(for: url)
+            // A file in the folder, or one inside a book (an image in an EPUB), see DocumentSource.
+            let path = url.path(percentEncoded: false)
+            guard let root = folderRoot, DocumentSource.locate(path, in: root) != nil else { return fail(task) }
+            read = { try DocumentSource.data(path, in: root) }
+            fileExtension = (path as NSString).pathExtension
         default:
-            fileURL = nil
+            return fail(task)
         }
-        guard let fileURL else { return fail(task) }
         // Off the main thread: an image still in iCloud downloads first, and that must not freeze the app.
         let id = ObjectIdentifier(task)
         running[id] = task
         Task.detached(priority: .userInitiated) { [weak self] in
-            let data = try? DocumentLoader.readData(at: fileURL)
-            await self?.finish(id, url: url, fileURL: fileURL, data: data)
+            let data = try? read()
+            await self?.finish(id, url: url, fileExtension: fileExtension, data: data)
         }
     }
 
@@ -427,10 +434,10 @@ final class ReaderSchemeHandler: NSObject, WKURLSchemeHandler {
         running[ObjectIdentifier(task)] = nil
     }
 
-    private func finish(_ id: ObjectIdentifier, url: URL, fileURL: URL, data: Data?) {
+    private func finish(_ id: ObjectIdentifier, url: URL, fileExtension: String, data: Data?) {
         guard let task = running.removeValue(forKey: id) else { return } // stopped meanwhile
         guard let data else { return fail(task) }
-        let mime = UTType(filenameExtension: fileURL.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        let mime = UTType(filenameExtension: fileExtension)?.preferredMIMEType ?? "application/octet-stream"
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                                        headerFields: ["Content-Type": mime, "Content-Length": String(data.count)])!
         task.didReceive(response)
@@ -440,10 +447,5 @@ final class ReaderSchemeHandler: NSObject, WKURLSchemeHandler {
 
     private func fail(_ task: any WKURLSchemeTask) {
         task.didFailWithError(URLError(.fileDoesNotExist))
-    }
-
-    private func folderFile(for url: URL) -> URL? {
-        guard let root = folderRoot else { return nil }
-        return FolderAccess.file(atRelativePath: url.path(percentEncoded: false), in: root)
     }
 }

@@ -42,7 +42,7 @@ final class FolderSession {
             rootURL = url
             tree = await Task.detached(priority: .userInitiated) { FolderScanner.scan(root: url) }.value
             if tree?.documents.isEmpty ?? true {
-                errorMessage = "There are no Markdown files in “\(folder.name)” or its subfolders. Add some in the Files app, then try again."
+                errorMessage = "There are no Markdown files or EPUB books in “\(folder.name)” or its subfolders. Add some in the Files app, then try again."
             }
         } catch {
             errorMessage = "Margarine can no longer reach “\(folder.name)”. If it was moved or renamed, remove it from your Library and add it again."
@@ -94,7 +94,27 @@ final class FolderSession {
     }
 
     func title(for path: String) -> String {
-        FolderScanner.title(forFileName: (path as NSString).lastPathComponent)
+        tree?.titles[path] ?? FolderScanner.title(forFileName: (path as NSString).lastPathComponent)
+    }
+
+    /// The Library entry is a book on its own, or `path` is a chapter of a book in the folder:
+    /// chapters are converted from the book, so they read as plain Markdown.
+    func isInBook(_ path: String) -> Bool {
+        (tree?.isBook ?? false) || path.split(separator: "/").dropLast().contains { FolderScanner.isBook(String($0)) }
+    }
+
+    /// A book still in iCloud, listed as one document.
+    func isUnopenedBook(_ path: String) -> Bool {
+        tree?.unopenedBooks.contains(path) ?? false
+    }
+
+    /// Downloads a book that is still in iCloud and lists its chapters. Returns its first chapter,
+    /// or the book itself when it can't be read (reading it then says why).
+    func downloadBook(_ path: String) async -> String {
+        guard let root = rootURL, let url = FolderAccess.file(atRelativePath: path, in: root) else { return path }
+        _ = await Task.detached(priority: .userInitiated) { try? EpubCache.shared.outline(at: url) }.value
+        await refresh()
+        return documents.first { $0.hasPrefix(path + "/") } ?? path
     }
 
     /// Reads the start of each downloaded file for its front-matter title. Files still in iCloud are
@@ -104,7 +124,7 @@ final class FolderSession {
         let paths = documents
         let titles = await Task.detached(priority: .utility) { () -> [String: String] in
             var out: [String: String] = [:]
-            for path in paths {
+            for path in paths where FolderScanner.isMarkdown(path) {
                 let url = root.appending(path: path)
                 if let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus,
                    status != .current { continue }
@@ -123,7 +143,6 @@ final class FolderSession {
 
     func read(_ path: String) async throws -> String {
         guard let root = rootURL else { throw FolderAccessError.missingBookmark }
-        let url = root.appending(path: path)
-        return try await Task.detached(priority: .userInitiated) { try DocumentLoader.readText(at: url) }.value
+        return try await Task.detached(priority: .userInitiated) { try DocumentSource.text(path, in: root) }.value
     }
 }

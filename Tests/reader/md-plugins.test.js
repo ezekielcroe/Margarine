@@ -121,5 +121,20 @@ check('footnote', r.html.includes('footnote'), r.html);
   check('no meta', r2.meta === null);
 }
 
+// EPUB chapters: Markdown as EpubMarkdown.swift writes it, at the chapter's path inside the book.
+{
+  const book = 'Books/S.epub/OEBPS/text/';
+  const bookFiles = P.buildFileIndex([book + 'ch1.xhtml', book + 'ch2.xhtml', 'notes.md']);
+  const md = '# Books on the Shelf\n\n![A shelf](<../images/shelf.svg>)\n\nSee [notes](<ch2.xhtml#footnotes>) and \\*this\\* \\$5 &lt;b>.[^1]\n\n' +
+    '## <a id="here"></a>Here\n\n<div id="list"></div>\n\n- a\n\n[^1]: The note.\n';
+  const e = P.render(md, opts({ path: book + 'ch1.xhtml', files: bookFiles, flavour: 'gfm' }));
+  check('epub image inside the book', e.html.includes('src="margarine://folder/Books/S.epub/OEBPS/images/shelf.svg"'), e.html);
+  check('epub chapter link', e.html.includes(`data-path="${book}ch2.xhtml"`) && e.html.includes('data-fragment="footnotes"'), e.html);
+  check('epub escapes', e.html.includes('*this* $5 &lt;b&gt;') && !e.html.includes('<b>'), e.html);
+  check('epub footnote', e.html.includes('footnote') && e.html.includes('The note.'), e.html);
+  check('epub anchors', e.html.includes('<a id="here"></a>') && e.html.includes('<div id="list"></div>'), e.html);
+  check('epub heading text', e.headings.some(h => h.text === 'Here'), JSON.stringify(e.headings));
+}
+
 console.log(`md-plugins: ${pass} passed, ${fail} failed`);
 process.exitCode = fail ? 1 : 0;
