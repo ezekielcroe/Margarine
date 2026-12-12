@@ -16,6 +16,10 @@
 			</array>
 		</dict>
 	</array>
+	<!-- Uses only the encryption built into iOS (HTTPS is never used; files are read locally), so no
+	     export-compliance documents are needed and App Store Connect stops asking on every build. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

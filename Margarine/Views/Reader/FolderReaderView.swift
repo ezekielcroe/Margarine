@@ -67,6 +67,9 @@ struct FolderReaderView: View {
     @State private var renderedAt = Date.distantPast
     /// Counts calls to `open`: a read that finishes after a later one started is dropped.
     @State private var openCount = 0
+    /// What was sent to the page for each neighbour (see `prefetchNeighbours`), to tell later whether
+    /// the file or its highlights changed before the reader got there.
+    @State private var neighbourSent: [String: NeighbourSnapshot] = [:]
     @State private var toast: String?
     @State private var isWide = false
     @State private var findActive = false
@@ -988,20 +991,8 @@ struct FolderReaderView: View {
         do {
             let text = try await session.read(path)
             guard thisOpen == openCount else { return } // another document was asked for meanwhile
-            let state = documentState(for: path)
-            state.lastOpenedAt = .now
-            if folder.lastDocumentPath != path { folder.lastDocumentTitle = nil }
-            folder.lastDocumentPath = path
-            folder.lastOpenedAt = .now
-            docState = state
-            // Controls show when the folder opens; moving to another document starts reading.
-            if let previous = session.currentPath, previous != path { chromeVisible = false }
-            session.currentPath = path
-            missing = nil
-            annotations = fetchAnnotations(for: path)
-            unattachedIDs = []
+            let state = becomeCurrent(path)
             let restore: ReaderPosition? = (fromStart || atEnd || fragment != nil) ? nil : (position ?? state.position)
-            renderedAt = .now
             reader.call("render", RenderPayload(
                 path: path,
                 markdown: text,
@@ -1017,6 +1008,79 @@ struct FolderReaderView: View {
         } catch {
             guard thisOpen == openCount else { return }
             showToast("Couldn’t open “\(session.title(for: path))”. Make sure it’s downloaded, then try again.")
+        }
+    }
+
+    /// Makes `path` the open document: its state, highlights and the folder's "last read". Rendering
+    /// is the caller's job (or already done, when the page moved on to a neighbour by itself).
+    @discardableResult
+    private func becomeCurrent(_ path: String) -> DocumentState {
+        let state = documentState(for: path)
+        state.lastOpenedAt = .now
+        if folder.lastDocumentPath != path { folder.lastDocumentTitle = nil }
+        folder.lastDocumentPath = path
+        folder.lastOpenedAt = .now
+        docState = state
+        // Controls show when the folder opens; moving to another document starts reading.
+        if let previous = session.currentPath, previous != path { chromeVisible = false }
+        session.currentPath = path
+        missing = nil
+        annotations = fetchAnnotations(for: path)
+        unattachedIDs = []
+        renderedAt = .now
+        return state
+    }
+
+    /// Reads the documents either side of the open one and hands them to the page, so a page turn
+    /// past either end shows the neighbour at once instead of waiting for the file. Books still in
+    /// iCloud are left out (opening one downloads it first).
+    private func prefetchNeighbours() async {
+        guard let current = session.currentPath else { return }
+        let thisOpen = openCount
+        var snapshots: [String: NeighbourSnapshot] = [:]
+        func neighbour(_ path: String?, atEnd: Bool) async -> RenderPayload? {
+            guard let path, !session.isUnopenedBook(path),
+                  let text = try? await session.read(path) else { return nil }
+            // Read the stored state without creating one: only opening a document records it.
+            let key = DocumentState.key(folderID: folder.id, path: path)
+            let state = try? context.fetch(FetchDescriptor<DocumentState>(predicate: #Predicate { $0.key == key })).first
+            let dtos = fetchAnnotations(for: path).map(\.dto)
+            snapshots[path] = NeighbourSnapshot(text: text, annotations: dtos)
+            return RenderPayload(
+                path: path,
+                markdown: text,
+                flavour: state?.flavourOverride ?? (session.isInBook(path) ? "gfm" : folder.flavourOverride ?? "auto"),
+                repairs: state?.repairsEnabled ?? true,
+                position: nil,
+                atEnd: atEnd,
+                fragment: nil,
+                annotations: dtos,
+                next: session.next(after: path).map { .init(title: session.title(for: $0)) }
+            )
+        }
+        let next = await neighbour(session.next(after: current), atEnd: false)
+        let prev = await neighbour(session.previous(before: current), atEnd: true)
+        guard thisOpen == openCount, session.currentPath == current else { return }
+        neighbourSent = snapshots
+        reader.call("setNeighbours", NeighboursPayload(forPath: current, next: next, prev: prev))
+    }
+
+    /// The page already rendered `path` from its neighbour copy: catch up here without rendering
+    /// again, then check the copy was still current.
+    private func adoptNeighbour(_ path: String, next: Bool) {
+        guard session.contains(path) else { return }
+        openCount += 1
+        let thisOpen = openCount
+        let sent = neighbourSent[path]
+        becomeCurrent(path)
+        save()
+        let dtos = annotations.map(\.dto)
+        if let sent, sent.annotations != dtos { reader.call("setAnnotations", dtos) }
+        // The file may have been edited since it was read: if so, show the new text.
+        Task {
+            guard let sent, let text = try? await session.read(path), thisOpen == openCount, text != sent.text else { return }
+            if let position = reader.lastPosition { await open(path, position: position) }
+            else { await open(path, atEnd: !next, fromStart: next) }
         }
     }
 
@@ -1043,6 +1107,7 @@ struct FolderReaderView: View {
                 pendingAnnotation = nil
                 reader.call("goToAnnotation", id.uuidString)
             }
+            Task { await prefetchNeighbours() }
         case .position(let position, let progress, let byUser):
             if let docState {
                 docState.line = position.line
@@ -1065,6 +1130,8 @@ struct FolderReaderView: View {
             sheet = .info
         case .edge(let next):
             goToAdjacent(next: next)
+        case .advanced(let path, let next):
+            adoptNeighbour(path, next: next)
         case .open(let path, let fragment):
             if path == session.currentPath {
                 recordJump()
@@ -1372,4 +1439,10 @@ private struct SettingsObserver: ViewModifier {
             .onChange(of: typeSize) { _, _ in if store.settings.followSystemSize { onSettings() } }
             .onChange(of: fonts) { _, _ in onSettings() }
     }
+}
+
+/// A neighbour as it was sent to the page: its text and highlights at the time.
+private struct NeighbourSnapshot {
+    var text: String
+    var annotations: [AnnotationDTO]
 }

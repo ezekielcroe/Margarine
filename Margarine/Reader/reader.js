@@ -43,6 +43,14 @@
     leaves: [],
     text: null,
     next: null,
+    // The documents either side, sent ahead by Swift (setNeighbours): { forPath, next, prev }.
+    neighbours: null,
+    // Messages for Swift held back during a drag into a neighbour document (see beginAdvance).
+    deferred: null,
+    // True while a document slide finishes (see endAdvance): page turns wait for it.
+    busy: false,
+    // The payload of the document on the page, to draw it again if such a drag is let go.
+    payload: null,
     lastPosted: '',
     relayoutTimer: 0,
     holdPosition: false,
@@ -71,6 +79,9 @@
 
   function post(type, body) {
     const msg = Object.assign({ type }, body || {});
+    // While a neighbour document is only being shown (a drag past the end, see beginAdvance), Swift
+    // hears nothing until the turn is made.
+    if (S.deferred) { S.deferred.push(msg); return; }
     try {
       window.webkit.messageHandlers.margarine.postMessage(msg);
     } catch (e) {
@@ -179,6 +190,8 @@
   function render(p) {
     S.path = p.path;
     S.next = p.next || null;
+    S.neighbours = null;
+    S.payload = p;
     S.annotations = p.annotations || [];
     S.find = null;
     const res = P.render(p.markdown, {
@@ -195,6 +208,7 @@
     S.meta = res.meta || null;
     S.metaExpanded = false;
     applyDocumentLanguage();
+    fitListMarkers();
     buildTitleBlock();
     numberParagraphs();
     const h1 = (res.headings || []).find((h) => h.level === 1);
@@ -383,6 +397,18 @@
         el.dataset.pn = String(n);
       }
       if (!S.paras.has(line)) S.paras.set(line, entry);
+    }
+  }
+
+  /** Numbered lists get as much indent as their longest number needs (see `--marker-digits`). */
+  function fitListMarkers() {
+    for (const ol of content.querySelectorAll('ol')) {
+      let items = 0;
+      for (const child of ol.children) if (child.tagName === 'LI') items++;
+      const first = ol.start;
+      const last = ol.reversed ? first - items + 1 : first + items - 1;
+      const digits = Math.max(String(Math.abs(first)).length, String(Math.abs(last)).length);
+      if (digits > 1) ol.style.setProperty('--marker-digits', String(digits));
     }
   }
 
@@ -593,6 +619,7 @@
   }
 
   function setTranslate(x, animate) {
+    content.style.clipPath = ''; // a page turn during a document slide (see slideIn) shows every page again
     content.style.transition = animate && !reduceMotion.matches ? 'transform 300ms cubic-bezier(.2,.7,.2,1)' : 'none';
     content.style.transform = `translate3d(${x}px,0,0)`;
   }
@@ -826,15 +853,205 @@
   }
 
   function nextPage() {
-    if (!paged()) return;
-    if (S.page >= S.pageCount - 1) { setTranslate(-S.page * S.stride, true); post('edge', { dir: 'next' }); return; }
+    if (!paged() || S.busy) return;
+    if (S.page >= S.pageCount - 1) {
+      if (advance(1)) return;
+      setTranslate(-S.page * S.stride, true);
+      post('edge', { dir: 'next' });
+      return;
+    }
     goToPage(S.page + 1, true);
   }
 
   function prevPage() {
-    if (!paged()) return;
-    if (S.page <= 0) { setTranslate(0, true); post('edge', { dir: 'prev' }); return; }
+    if (!paged() || S.busy) return;
+    if (S.page <= 0) {
+      if (advance(-1)) return;
+      setTranslate(0, true);
+      post('edge', { dir: 'prev' });
+      return;
+    }
     goToPage(S.page - 1, true);
+  }
+
+  // ------------------------------------------------------ neighbour documents
+
+  function setNeighbours(n) {
+    S.neighbours = n && n.forPath === S.path ? n : null;
+  }
+
+  function neighbour(dir) {
+    return S.neighbours ? (dir > 0 ? S.neighbours.next : S.neighbours.prev) || null : null;
+  }
+
+  /** Goes on to the next (dir > 0) or previous document from the copy Swift sent ahead, without
+   *  waiting for the file. In page mode the new document slides in joined to the page leaving, as
+   *  one more page turn. Returns false when there is no copy (Swift then opens it after 'edge'). */
+  function advance(dir) {
+    const peek = beginAdvance(dir);
+    if (!peek) return false;
+    endAdvance(peek, true, 0);
+    return true;
+  }
+
+  /** Puts the neighbour document on the page, ready to slide in, while a copy of the page being
+   *  left lies over it. Nothing is told to Swift yet (its messages wait in S.deferred): a drag can
+   *  still be let go short of the turn, and then the old document comes back as if nothing happened. */
+  function beginAdvance(dir) {
+    const n = neighbour(dir);
+    if (!n) return null;
+    closePopover();
+    const animate = paged() && !reduceMotion.matches;
+    const peek = {
+      dir,
+      path: n.path,
+      animate,
+      oldPayload: S.payload,
+      oldAnnotations: S.annotations,
+      oldNeighbours: S.neighbours,
+      oldPage: S.page,
+      leaving: animate ? copyVisiblePage() : null,
+    };
+    S.deferred = [];
+    render(n);
+    if (animate) {
+      const { leaving } = peek;
+      for (const { name, range } of leaving.ranges) {
+        let h = CSS.highlights.get(name);
+        if (!h) { h = new Highlight(); CSS.highlights.set(name, h); }
+        h.add(range);
+      }
+      // Each layer shows only its own page: otherwise the pages beside it (the new document's end
+      // page, say) show through the other layer as the two pass.
+      leaving.el.style.clipPath = pageClip(leaving.page);
+      content.style.clipPath = pageClip(S.page);
+      followAdvance(peek, 0);
+    }
+    return peek;
+  }
+
+  /** Both layers follow the finger: the new page sits one page-width beyond the leaving one, on the
+   *  side it comes from, so they meet edge to edge. `dx` is how far the page is pulled (only the way
+   *  of the turn counts: pulling back past the start just shows the old page). */
+  function followAdvance(peek, dx, ms) {
+    if (!peek.animate) return;
+    const W = S.stride;
+    const pull = peek.dir > 0 ? Math.min(dx, 0) : Math.max(dx, 0);
+    const base = -peek.leaving.page * W;
+    const ease = ms ? `transform ${ms}ms cubic-bezier(.2,.7,.2,1)` : 'none';
+    peek.leaving.el.style.transition = ease;
+    peek.leaving.el.style.transform = `translate3d(${base + pull}px,0,0)`;
+    content.style.transition = ease;
+    content.style.transform = `translate3d(${-S.page * W + peek.dir * W + pull}px,0,0)`;
+  }
+
+  /** Finishes the turn (commit) or puts the old document back. `dx` is where the finger left it. */
+  function endAdvance(peek, commit, dx) {
+    const W = S.stride;
+    const pulled = Math.abs(peek.dir > 0 ? Math.min(dx, 0) : Math.max(dx, 0));
+    // The part of a turn the finger already did is not done again: a long pull finishes faster.
+    const ms = Math.round(Math.max(160, 300 * (commit ? W - pulled : pulled) / W));
+    S.busy = peek.animate;
+    if (commit) {
+      // Swift catches up first (current document, highlights), then hears what the render said.
+      const deferred = S.deferred || [];
+      S.deferred = null;
+      post('advanced', { path: peek.path, dir: peek.dir > 0 ? 'next' : 'prev' });
+      deferred.forEach((msg) => post(msg.type, msg));
+      if (!peek.animate) return;
+      followAdvance(peek, -peek.dir * W, ms);
+      setTimeout(() => finishLayers(peek), ms + 40);
+      return;
+    }
+    if (peek.animate) followAdvance(peek, 0, ms);
+    setTimeout(() => {
+      // Back to the old document, drawn again under its copy so the swap can't be seen.
+      S.deferred = [];
+      render(Object.assign({}, peek.oldPayload, {
+        annotations: peek.oldAnnotations, position: null, atEnd: false, fragment: null,
+      }));
+      goToPage(peek.oldPage, false, true);
+      S.deferred = null;
+      S.neighbours = peek.oldNeighbours;
+      if (peek.animate) finishLayers(peek);
+      S.busy = false;
+    }, peek.animate ? ms + 20 : 0);
+  }
+
+  function finishLayers(peek) {
+    S.busy = false;
+    content.style.clipPath = '';
+    content.style.transition = 'none';
+    content.style.transform = `translate3d(${-S.page * S.stride}px,0,0)`;
+    peek.leaving.el.remove();
+    for (const { name, range } of peek.leaving.ranges) {
+      const h = CSS.highlights.get(name);
+      if (h) h.delete(range);
+    }
+  }
+
+  /** Where #content is drawn right now, mid-drag or mid-turn included. */
+  function drawnX() {
+    const t = getComputedStyle(content).transform;
+    return t && t !== 'none' ? new DOMMatrixReadOnly(t).m41 : 0;
+  }
+
+  /** A copy of the page on screen, laid over it, to leave while the next document comes in. It keeps
+   *  the id so the reader styles apply; it comes after #content, so getElementById still finds the
+   *  original. Its highlights are copied too (they are ranges in the original, not marks in the text). */
+  function copyVisiblePage() {
+    const copy = content.cloneNode(true);
+    copy.setAttribute('aria-hidden', 'true');
+    copy.style.pointerEvents = 'none';
+    copy.style.transition = 'none';
+    copy.style.transform = `translate3d(${drawnX()}px,0,0)`;
+    const ranges = [];
+    if (highlightsSupported()) {
+      for (const a of S.annotations) {
+        const r = S.ranges.get(a.id);
+        const mapped = r && mapRange(r, content, copy);
+        if (!mapped) continue;
+        ranges.push({ name: 'mg-' + (a.color || 'yellow'), range: mapped });
+        if (a.note) ranges.push({ name: 'mg-note', range: mapped });
+      }
+    }
+    content.after(copy);
+    return { el: copy, page: S.page, ranges };
+  }
+
+  function mapRange(range, from, to) {
+    const start = mapNode(range.startContainer, from, to);
+    const end = mapNode(range.endContainer, from, to);
+    if (!start || !end) return null;
+    const r = document.createRange();
+    try {
+      r.setStart(start, range.startOffset);
+      r.setEnd(end, range.endOffset);
+    } catch (e) { return null; }
+    return r;
+  }
+
+  /** The node in `to` at the same place as `node` in `from` (a clone has the same tree). */
+  function mapNode(node, from, to) {
+    const path = [];
+    for (let n = node; n !== from; n = n.parentNode) {
+      if (!n || !n.parentNode) return null;
+      path.push(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+    }
+    let out = to;
+    for (let i = path.length - 1; i >= 0; i--) {
+      out = out.childNodes[path[i]];
+      if (!out) return null;
+    }
+    return out;
+  }
+
+  /** A clip-path for #content (or its copy) that shows page `page` (one viewport-wide spread) only. */
+  function pageClip(page) {
+    const x = page * S.stride - content.offsetLeft;
+    const top = -content.offsetTop;
+    const bottom = window.innerHeight - content.offsetTop;
+    return `polygon(${x}px ${top}px, ${x + S.stride}px ${top}px, ${x + S.stride}px ${bottom}px, ${x}px ${bottom}px)`;
   }
 
   /** A page forward (dir > 0) or back, from a hardware keyboard. Scroll mode moves a screenful; past
@@ -843,8 +1060,8 @@
     if (S.fragmentMode) return;
     if (paged()) { if (dir > 0) nextPage(); else prevPage(); return; }
     const max = document.documentElement.scrollHeight - window.innerHeight;
-    if (dir > 0 && window.scrollY >= max - 2) { post('edge', { dir: 'next' }); return; }
-    if (dir < 0 && window.scrollY <= 2) { post('edge', { dir: 'prev' }); return; }
+    if (dir > 0 && window.scrollY >= max - 2) { if (!advance(1)) post('edge', { dir: 'next' }); return; }
+    if (dir < 0 && window.scrollY <= 2) { if (!advance(-1)) post('edge', { dir: 'prev' }); return; }
     const step = Math.max(80, window.innerHeight - readerTop() - insets().bottom - 48);
     window.scrollBy({ top: dir * step, behavior: scrollBehavior() });
   }
@@ -862,16 +1079,29 @@
     turnPage(dir);
   });
 
+  // The rest of a touch is heard on the element it started on, not on the pager: a drag into a
+  // neighbour document replaces the page under the finger, and WebKit then sends the touch's moves
+  // and its end only to that (now detached) element.
   let touch = null;
   pager.addEventListener('touchstart', (e) => {
     S.selectionWasActive = hasSelection();
-    if (!popover.hidden) touch = null;
-    if (!paged() || e.touches.length !== 1) { touch = null; return; }
+    if (touch) endTouchListeners(touch);
+    touch = null;
+    if (!paged() || e.touches.length !== 1 || S.busy) return;
     const t = e.touches[0];
-    touch = { x: t.clientX, y: t.clientY, time: Date.now(), dx: 0, active: false };
+    touch = { x: t.clientX, y: t.clientY, time: Date.now(), dx: 0, active: false, target: e.target };
+    e.target.addEventListener('touchmove', onTouchMove, { passive: false });
+    e.target.addEventListener('touchend', onTouchEnd);
+    e.target.addEventListener('touchcancel', onTouchCancel);
   }, { passive: true });
 
-  pager.addEventListener('touchmove', (e) => {
+  function endTouchListeners(t) {
+    t.target.removeEventListener('touchmove', onTouchMove, { passive: false });
+    t.target.removeEventListener('touchend', onTouchEnd);
+    t.target.removeEventListener('touchcancel', onTouchCancel);
+  }
+
+  function onTouchMove(e) {
     if (!touch || hasSelection()) return;
     const t = e.touches[0];
     const dx = t.clientX - touch.x;
@@ -880,22 +1110,46 @@
     if (!touch.active) return;
     e.preventDefault();
     touch.dx = dx;
-    const atEdge = (dx > 0 && S.page === 0) || (dx < 0 && S.page === S.pageCount - 1);
+    if (touch.peek) { followAdvance(touch.peek, dx); return; }
+    // Pulling past either end brings the neighbour document in under the finger, if there is one.
+    const dir = dx < 0 && S.page === S.pageCount - 1 ? 1 : dx > 0 && S.page === 0 ? -1 : 0;
+    if (dir && neighbour(dir) && paged() && !reduceMotion.matches) {
+      touch.peek = beginAdvance(dir);
+      followAdvance(touch.peek, dx);
+      return;
+    }
+    // Past either end the page only gives a little, unless a neighbour document follows it.
+    const atEdge = (dx > 0 && S.page === 0 && !neighbour(-1)) || (dx < 0 && S.page === S.pageCount - 1 && !neighbour(1));
     setTranslate(-S.page * S.stride + (atEdge ? dx * 0.35 : dx), false);
-  }, { passive: false });
+  }
 
-  pager.addEventListener('touchend', () => {
+  function onTouchEnd() {
     if (!touch) return;
-    const { dx, active, time } = touch;
+    const { dx, active, time, peek } = touch;
+    endTouchListeners(touch);
     touch = null;
     if (!active) return;
     S.suppressClick = true;
     setTimeout(() => { S.suppressClick = false; }, 350);
     const fast = Date.now() - time < 300 && Math.abs(dx) > 25;
+    if (peek) {
+      const pull = peek.dir > 0 ? -dx : dx;
+      endAdvance(peek, pull > 60 || (fast && pull > 0), dx);
+      return;
+    }
     if (dx < -60 || (fast && dx < 0)) nextPage();
     else if (dx > 60 || (fast && dx > 0)) prevPage();
     else setTranslate(-S.page * S.stride, true);
-  });
+  }
+
+  // The system can take a touch over (an edge gesture, say): the page goes back to where it was.
+  function onTouchCancel() {
+    if (!touch) return;
+    endTouchListeners(touch);
+    if (touch.peek) endAdvance(touch.peek, false, touch.dx);
+    else if (touch.active) setTranslate(-S.page * S.stride, true);
+    touch = null;
+  }
 
   // ------------------------------------------------------------- annotations
 
@@ -1397,7 +1651,7 @@
       return;
     }
 
-    if (e.target.closest('.mg-endpage-next')) { post('edge', { dir: 'next' }); return; }
+    if (e.target.closest('.mg-endpage-next')) { if (!advance(1)) post('edge', { dir: 'next' }); return; }
 
     if (e.target.closest('.mg-tb-more')) {
       S.metaExpanded = !S.metaExpanded;
@@ -1444,7 +1698,7 @@
 
   endcard.addEventListener('click', (e) => {
     e.stopPropagation();
-    post('edge', { dir: 'next' });
+    if (!advance(1)) post('edge', { dir: 'next' });
   });
 
   function expand(el) {
@@ -1561,6 +1815,7 @@
 
   window.margarine = {
     setFolder,
+    setNeighbours,
     setInsets,
     render,
     applySettings,

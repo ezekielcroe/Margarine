@@ -99,6 +99,8 @@ enum ReaderEvent {
     case position(ReaderPosition, progress: Double, byUser: Bool)
     case tap
     case edge(next: Bool)
+    /// The page went on to a neighbour it already had (see `setNeighbours`) and rendered it itself.
+    case advanced(path: String, next: Bool)
     case open(path: String, fragment: String?)
     case external(URL)
     case annotationTapped(UUID)
@@ -130,6 +132,13 @@ nonisolated struct RenderPayload: Encodable, Sendable {
     var fragment: String?
     var annotations: [AnnotationDTO]
     var next: Next?
+}
+
+/// The documents either side of the open one, ready to render the moment a page turn reaches them.
+nonisolated struct NeighboursPayload: Encodable, Sendable {
+    var forPath: String
+    var next: RenderPayload?
+    var prev: RenderPayload?
 }
 
 nonisolated struct InsetsPayload: Encodable, Equatable, Sendable {
@@ -291,6 +300,10 @@ final class ReaderController: NSObject {
             onEvent?(.metaTapped)
         case "edge":
             onEvent?(.edge(next: (dict["dir"] as? String) == "next"))
+        case "advanced":
+            if let path = dict["path"] as? String {
+                onEvent?(.advanced(path: path, next: (dict["dir"] as? String) == "next"))
+            }
         case "open":
             if let path = dict["path"] as? String {
                 let fragment = (dict["fragment"] as? String).flatMap { $0.isEmpty ? nil : $0 }

@@ -142,6 +142,8 @@ body {
   text-wrap: pretty;
 }
 #content { hanging-punctuation: first allow-end last; }
+/* A list item's left edge is the marker's space: an opening quote hung there sits on the bullet. */
+#content li { hanging-punctuation: allow-end last; }
 
 /* Justify only where lines are long enough (reader.js sets data-ragged on short lines), with
    hyphenation that never breaks short words and never stacks more than two hyphens. */
@@ -180,6 +182,19 @@ body {
   -webkit-user-select: none;
   user-select: none;
   pointer-events: none;
+}
+/* In a list item a float at the line start pushes WebKit's outside marker onto the text, so the
+   number is placed absolutely instead, at the same spot (li and p have no padding or border, so the
+   padding box the offset is measured from is where the float would have started). */
+:root[data-pn='1'] #content li[data-pn],
+:root[data-pn='1'] #content li [data-pn] { position: relative; }
+:root[data-pn='1'] #content li[data-pn]:not(.mg-table-wrap, pre, .mg-math, .mg-html)::before,
+:root[data-pn='1'] #content li [data-pn]:not(.mg-table-wrap, pre, .mg-math, .mg-html)::before {
+  float: none;
+  position: absolute;
+  top: 0;
+  left: calc(-1 * var(--size) * 1.5 - 10px - var(--pn-shift, 0px));
+  margin-left: 0;
 }
 :root[data-pn='1'][data-mode='scroll'] #content { --pad-l: max(40px, var(--sal)); }
 
@@ -333,6 +348,8 @@ body {
 
 #content p { margin: 0 0 0.9em; }
 #content ul, #content ol { margin: 0 0 0.9em; padding-left: 1.4em; }
+/* Room for the widest number (reader.js sets --marker-digits), so "10." or "100." stays on the page. */
+#content ol { padding-left: calc(0.9em + var(--marker-digits, 1) * 0.55em); }
 #content li { margin: 0.2em 0; }
 #content li > p { margin-bottom: 0.4em; }
 

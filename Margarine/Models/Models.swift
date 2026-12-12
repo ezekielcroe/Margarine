@@ -121,7 +121,7 @@ nonisolated struct SelectionAnchor: Codable, Sendable {
     var line: Int
 }
 
-nonisolated struct AnnotationDTO: Codable, Sendable {
+nonisolated struct AnnotationDTO: Codable, Equatable, Sendable {
     var id: String
     var kind: String
     var color: String
