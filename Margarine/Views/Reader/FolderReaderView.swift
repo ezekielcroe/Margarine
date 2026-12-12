@@ -377,43 +377,42 @@ struct FolderReaderView: View {
         .glassEffect(.regular, in: .capsule)
     }
 
+    /// Every button has a title as well as an icon: the bar shows the icon, and when the bar is too
+    /// narrow for all of them (slab iPhones), iOS moves the last ones into a "…" menu, which lists
+    /// them by title. With an image alone that menu has nothing to show and doesn't open.
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarTrailing) {
-            Button { Task { await toggleBookmark() } } label: {
-                Image(systemName: reader.visibleBookmarks.isEmpty ? "bookmark" : "bookmark.fill")
+            let bookmarked = !reader.visibleBookmarks.isEmpty
+            Button(bookmarked ? "Remove Bookmark" : "Bookmark This Page",
+                   systemImage: bookmarked ? "bookmark.fill" : "bookmark") {
+                Task { await toggleBookmark() }
             }
             .disabled(session.currentPath == nil || missing != nil)
             .keyboardShortcut("d", modifiers: .command)
-            .accessibilityLabel(reader.visibleBookmarks.isEmpty ? "Bookmark this page" : "Remove bookmark")
-            .help(reader.visibleBookmarks.isEmpty ? "Bookmark this page" : "Remove bookmark")
-            Button { openFind() } label: { Image(systemName: "magnifyingglass") }
+            .help(bookmarked ? "Remove bookmark" : "Bookmark this page")
+            Button("Find in Page", systemImage: "magnifyingglass") { openFind() }
                 .disabled(session.currentPath == nil || missing != nil)
                 .keyboardShortcut("f", modifiers: .command)
-                .accessibilityLabel("Find in page")
                 .help("Find in page")
         }
         ToolbarSpacer(.fixed, placement: .topBarTrailing)
         ToolbarItemGroup(placement: .topBarTrailing) {
             if isWide {
-                Button { toggleSplit() } label: {
-                    Image(systemName: second == nil ? "rectangle.split.2x1" : "rectangle.split.2x1.fill")
+                Button(second == nil ? "Open a Second Page" : "Close the Second Page",
+                       systemImage: second == nil ? "rectangle.split.2x1" : "rectangle.split.2x1.fill") {
+                    toggleSplit()
                 }
                 .disabled(session.currentPath == nil)
-                .accessibilityLabel(second == nil ? "Open a second page" : "Close the second page")
                 .help(second == nil ? "Open a second page beside this one" : "Close the second page")
             }
-            Button { show(.files) } label: { Image(systemName: "folder") }
-                .accessibilityLabel("Files in this folder")
+            Button("Files", systemImage: "folder") { show(.files) }
                 .help("Files in this folder")
-            Button { show(.outline) } label: { Image(systemName: "list.bullet") }
-                .accessibilityLabel("Contents")
+            Button("Contents", systemImage: "list.bullet") { show(.outline) }
                 .help("Contents")
-            Button { show(.annotations) } label: { Image(systemName: "highlighter") }
-                .accessibilityLabel("Bookmarks and highlights")
+            Button("Bookmarks and Highlights", systemImage: "highlighter") { show(.annotations) }
                 .help("Bookmarks and highlights")
-            Button { openFormat() } label: { Image(systemName: "textformat.size") }
-                .accessibilityLabel("Format text")
+            Button("Format Text", systemImage: "textformat.size") { openFormat() }
                 .help("Format text")
         }
     }
