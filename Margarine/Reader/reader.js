@@ -1830,6 +1830,7 @@
     findStep,
     clearFind,
     goToLine,
+    goToStart,
     goToFragment,
     goToAnnotation,
     goToPosition: (p) => restorePosition(p),

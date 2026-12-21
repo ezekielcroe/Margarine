@@ -25,6 +25,10 @@ nonisolated struct FolderTree: Sendable {
     var unopenedBooks: Set<String> = []
     /// The Library entry is an EPUB book, not a folder.
     var isBook = false
+    /// What the Contents panel lists (see `Contents`).
+    var contents: [ContentsNode] = []
+    /// A book's authors, for a Library entry that is a book.
+    var byline: String? = nil
 
     var allPaths: [String] { documents + assets }
 }
@@ -67,6 +71,7 @@ nonisolated enum FolderScanner {
         var assets: [String] = []
         var titles: [String: String] = [:]
         var unopened: Set<String> = []
+        var books: [String: EpubBook.Outline] = [:]
 
         /// A book as a folder of chapters; one still in iCloud, or one that can't be read, as a
         /// single document (reading it downloads the book, or says what is wrong).
@@ -77,6 +82,7 @@ nonisolated enum FolderScanner {
                 unopened.insert(path)
             } else if let outline = try? EpubCache.shared.outline(at: url) {
                 titles[path] = outline.title
+                books[path] = outline
                 let chapters = outline.chapters.map { chapter -> DocNode in
                     let chapterPath = path + "/" + chapter.entry
                     documents.append(chapterPath)
@@ -132,15 +138,17 @@ nonisolated enum FolderScanner {
         let nodes = walk(root, rel: "", depth: 0)
         let hasObsidian = fm.fileExists(atPath: root.appending(path: ".obsidian").path(percentEncoded: false))
         return FolderTree(nodes: nodes, documents: documents, assets: assets, hasObsidian: hasObsidian,
-                          titles: titles, unopenedBooks: unopened)
+                          titles: titles, unopenedBooks: unopened,
+                          contents: Contents.build(nodes: nodes, books: books, isBook: false))
     }
 
     /// A Library entry that is a book: its chapters, at their archive paths.
     private static func scanBook(_ url: URL) -> FolderTree {
         let name = url.lastPathComponent
         guard let outline = try? EpubCache.shared.outline(at: url) else {
-            return FolderTree(nodes: [DocNode(id: name, name: name, isFolder: false)], documents: [name], assets: [],
-                              hasObsidian: false, isBook: true)
+            let node = DocNode(id: name, name: name, isFolder: false)
+            return FolderTree(nodes: [node], documents: [name], assets: [], hasObsidian: false, isBook: true,
+                              contents: Contents.build(nodes: [node], books: [:], isBook: false))
         }
         var titles: [String: String] = [:]
         let nodes = outline.chapters.map { chapter -> DocNode in
@@ -148,7 +156,9 @@ nonisolated enum FolderScanner {
             return DocNode(id: chapter.entry, name: (chapter.entry as NSString).lastPathComponent, isFolder: false, label: chapter.title)
         }
         return FolderTree(nodes: nodes, documents: outline.chapters.map(\.entry), assets: [], hasObsidian: false,
-                          titles: titles, isBook: true)
+                          titles: titles, isBook: true,
+                          contents: Contents.build(nodes: nodes, books: ["": outline], isBook: true),
+                          byline: outline.authors.isEmpty ? nil : ListFormatter.localizedString(byJoining: outline.authors))
     }
 }
 

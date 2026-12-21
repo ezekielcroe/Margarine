@@ -195,7 +195,7 @@ import Foundation
 }
 
 /// A ZIP archive with every file stored uncompressed (the reader doesn't check CRCs).
-private func storedZip(_ files: [(String, String)]) -> Data {
+func storedZip(_ files: [(String, String)]) -> Data {
     var out = Data()
     var central = Data()
     func u16(_ v: Int, _ d: inout Data) { d.append(UInt8(v & 0xFF)); d.append(UInt8((v >> 8) & 0xFF)) }

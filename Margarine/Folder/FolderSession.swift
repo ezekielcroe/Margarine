@@ -21,6 +21,9 @@ final class FolderSession {
     /// Front-matter titles by path, for files whose title differs from their file name. Filled by
     /// `loadFrontMatterTitles()` only when the reader turns that option on.
     private(set) var frontMatterTitles: [String: String] = [:]
+    /// Each Markdown file's headings, for the Contents panel. Filled by `loadHeadings()`.
+    private(set) var headings: [String: [MarkdownOutline.Heading]] = [:]
+    @ObservationIgnored private var headingsLoaded = false
 
     @ObservationIgnored private(set) var rootURL: URL?
     @ObservationIgnored private var isAccessing = false
@@ -53,6 +56,29 @@ final class FolderSession {
     func refresh() async {
         guard let url = rootURL else { return }
         tree = await Task.detached(priority: .utility) { FolderScanner.scan(root: url) }.value
+        headingsLoaded = false // files may have changed: read their headings again when asked
+    }
+
+    var contents: [ContentsNode] { tree?.contents ?? [] }
+
+    /// Reads the headings of every downloaded Markdown file (not book chapters: a book's own
+    /// contents name its sections). Files still in iCloud are skipped rather than downloaded.
+    func loadHeadings() async {
+        guard !headingsLoaded, let root = rootURL else { return }
+        headingsLoaded = true
+        let paths = documents.filter { FolderScanner.isMarkdown($0) && !isInBook($0) }.prefix(2_000)
+        let found = await Task.detached(priority: .utility) { () -> [String: [MarkdownOutline.Heading]] in
+            var out: [String: [MarkdownOutline.Heading]] = [:]
+            for path in paths {
+                if let url = DocumentSource.backingFile(path, in: root),
+                   let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus,
+                   status != .current { continue }
+                guard let text = try? DocumentSource.text(path, in: root) else { continue }
+                out[path] = MarkdownOutline.headings(in: text)
+            }
+            return out
+        }.value
+        if found != headings { headings = found }
     }
 
     func close() {

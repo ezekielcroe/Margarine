@@ -3,30 +3,17 @@ import SwiftData
 import UniformTypeIdentifiers
 
 enum ReaderSheet: Identifiable {
-    case files, outline, annotations, settings, flavour, info
+    /// Contents, bookmarks and highlights (the tab is `panelTab`).
+    case contents, settings, flavour, info
     case editAnnotation(UUID, focusNote: Bool = false)
 
     var id: String {
         switch self {
-        case .files: "files"
-        case .outline: "outline"
-        case .annotations: "annotations"
+        case .contents: "contents"
         case .settings: "settings"
         case .flavour: "flavour"
         case .info: "info"
         case .editAnnotation(let id, _): "edit-\(id)"
-        }
-    }
-}
-
-enum PanelTab: String, CaseIterable, Identifiable {
-    case files, outline, annotations
-    var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .files: "Files"
-        case .outline: "Contents"
-        case .annotations: "Annotations"
         }
     }
 }
@@ -58,7 +45,7 @@ struct FolderReaderView: View {
     @State private var chromeVisible = true
     @State private var sheet: ReaderSheet?
     @State private var panelVisible = false
-    @State private var panelTab: PanelTab = .files
+    @State private var panelTab: PanelTab = .contents
     @State private var expanded: ExpandedBlock?
     @State private var pendingExternal: URL?
     @State private var annotations: [Annotation] = []
@@ -317,7 +304,7 @@ struct FolderReaderView: View {
                 Button("Open “\(session.title(for: next))”") { Task { await open(next) } }
                     .buttonStyle(.borderedProminent)
             }
-            Button("Choose a File", systemImage: "folder") { show(.files) }
+            Button("Open Contents", systemImage: "list.bullet") { show(.contents) }
                 .buttonStyle(.bordered)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -406,65 +393,92 @@ struct FolderReaderView: View {
                 .disabled(session.currentPath == nil)
                 .help(second == nil ? "Open a second page beside this one" : "Close the second page")
             }
-            Button("Files", systemImage: "folder") { show(.files) }
-                .help("Files in this folder")
-            Button("Contents", systemImage: "list.bullet") { show(.outline) }
-                .help("Contents")
-            Button("Bookmarks and Highlights", systemImage: "highlighter") { show(.annotations) }
-                .help("Bookmarks and highlights")
+            Button("Contents", systemImage: "list.bullet") { show(.contents) }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .help("Contents, bookmarks and highlights")
             Button("Format Text", systemImage: "textformat.size") { openFormat() }
                 .help("Format text")
         }
     }
 
     private var companionPanel: some View {
-        VStack(spacing: 0) {
-            Picker("Panel", selection: $panelTab) {
-                ForEach(PanelTab.allCases) { Text($0.label).tag($0) }
+        contentsPanel(dismissOnSelect: false)
+            .background(theme.background)
+    }
+
+    /// Contents, bookmarks and highlights: the sheet on a narrow screen, the side panel on a wide one.
+    private func contentsPanel(dismissOnSelect: Bool) -> some View {
+        ContentsPanel(
+            tab: $panelTab,
+            title: folder.name,
+            subtitle: session.tree?.byline,
+            contents: ContentsList(
+                nodes: session.contents,
+                documents: session.documents,
+                currentPath: session.currentPath,
+                currentLine: reader.lastPosition?.line,
+                currentHeading: reader.address?.heading,
+                liveHeadings: reader.info?.headings.map { MarkdownOutline.Heading(line: $0.line, level: $0.level, text: $0.text) },
+                headings: session.headings,
+                finished: Set(documentStates().values.filter(\.finished).map(\.path)),
+                onInfo: reader.info?.meta == nil ? nil : { sheet = .info }
+            ) { node in
+                openContentsEntry(node, dismiss: dismissOnSelect)
+            } onSearchText: { query in
+                searchText(query)
             }
-            .pickerStyle(.segmented)
-            .padding(12)
-            if panelTab == .annotations {
-                HStack {
-                    Spacer()
-                    exportMenu
-                        .labelStyle(.titleAndIcon)
-                        .font(.subheadline)
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 4)
+        ) { tab in
+            marksList(tab == .bookmarks ? .bookmarks : .highlights, dismissOnSelect: dismissOnSelect)
+        } trailing: { tab in
+            if tab != .contents {
+                exportMenu
+                    .labelStyle(.iconOnly)
+                    .font(.title3)
             }
-            panelContent(panelTab, dismissOnSelect: false)
         }
-        .background(Color(.systemGroupedBackground))
+        .task { await session.loadHeadings() }
+    }
+
+    /// Goes to a contents entry: a book's chapter from its start or at its anchor, a heading at its
+    /// line, a Markdown file where it was left.
+    private func openContentsEntry(_ node: ContentsNode, dismiss: Bool) {
+        if dismiss { sheet = nil }
+        guard let path = node.path else { return }
+        let fromStart = session.isInBook(path)
+        if path == session.currentPath {
+            if let fragment = node.fragment {
+                recordJump()
+                reader.call("goToFragment", fragment)
+            } else if let line = node.line {
+                recordJump()
+                reader.call("goToLine", line)
+            } else if fromStart {
+                recordJump()
+                reader.call("goToStart")
+            }
+            return
+        }
+        if let fragment = node.fragment {
+            Task { await open(path, fragment: fragment, pushBack: true) }
+        } else if let line = node.line {
+            Task { await open(path, position: ReaderPosition(line: line, frac: 0), pushBack: true) }
+        } else {
+            Task { await open(path, fromStart: fromStart, pushBack: true) }
+        }
+    }
+
+    /// "Search the text" from the contents: the folder-wide Find, with what was typed.
+    private func searchText(_ query: String) {
+        sheet = nil
+        if isWide { withAnimation(.easeOut(duration: 0.3)) { panelVisible = false } }
+        findScope = .folder
+        findQuery = query
+        openFind()
     }
 
     @ViewBuilder
-    private func panelContent(_ tab: PanelTab, dismissOnSelect: Bool) -> some View {
-        switch tab {
-        case .files:
-            NavigatorList(
-                nodes: session.tree?.nodes ?? [],
-                documents: session.documents,
-                currentPath: session.currentPath,
-                states: documentStates(),
-                subtitles: store.documentPrefs.showFrontMatterTitles ? session.frontMatterTitles : [:],
-                titles: session.tree?.titles ?? [:],
-                inlineSearch: !dismissOnSelect
-            ) { path in
-                if dismissOnSelect { sheet = nil }
-                guard path != session.currentPath else { return }
-                Task { await open(path, pushBack: true) }
-            }
-        case .outline:
-            OutlineList(headings: reader.info?.headings ?? [],
-                        onInfo: reader.info?.meta == nil ? nil : { sheet = .info }) { heading in
-                if dismissOnSelect { sheet = nil }
-                recordJump()
-                reader.call("goToLine", heading.line)
-            }
-        case .annotations:
-            AnnotationsList(annotations: annotations, unattached: unattachedIDs,
+    private func marksList(_ show: AnnotationsList.Show, dismissOnSelect: Bool) -> some View {
+        AnnotationsList(annotations: annotations, unattached: unattachedIDs, show: show,
                             onBookmarkPage: session.currentPath == nil ? nil : {
                                 if dismissOnSelect { sheet = nil }
                                 Task { await toggleBookmark() }
@@ -482,36 +496,17 @@ struct FolderReaderView: View {
             } onDelete: { annotation in
                 delete(annotation)
             }
-        }
     }
 
     @ViewBuilder
     private func sheetContent(_ sheet: ReaderSheet) -> some View {
         switch sheet {
-        case .files:
-            NavigationStack {
-                panelContent(.files, dismissOnSelect: true)
-                    .navigationTitle(folder.name)
-                    .navigationBarTitleDisplayMode(.inline)
-            }
-            .presentationDetents([.medium, .large])
-        case .outline:
-            NavigationStack {
-                panelContent(.outline, dismissOnSelect: true)
-                    .navigationTitle("Contents")
-                    .navigationBarTitleDisplayMode(.inline)
-            }
-            .presentationDetents([.medium, .large])
-        case .annotations:
-            NavigationStack {
-                panelContent(.annotations, dismissOnSelect: true)
-                    .navigationTitle("Bookmarks and highlights")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) { exportMenu }
-                    }
-            }
-            .presentationDetents([.medium, .large])
+        case .contents:
+            // On the page's own paper: the glass sheet would show the text behind it, blurred, between rows.
+            contentsPanel(dismissOnSelect: true)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(theme.background)
         case .settings:
             // Short, and the page behind is neither dimmed nor blocked, so every change is seen live.
             FormatPanel(flavour: reader.info.map(flavourLabel), lineFit: reader.lineFit) { self.sheet = .flavour }
@@ -948,17 +943,13 @@ struct FolderReaderView: View {
                                fontFace: FontLibrary.shared.family(id: store.settings.userFontID)?.payload)
     }
 
+    /// Contents, bookmarks and highlights: the side panel on a wide screen (the same button closes
+    /// it), else the sheet. Opens on the tab last used.
     private func show(_ sheetKind: ReaderSheet) {
-        let tab: PanelTab? = switch sheetKind {
-        case .files: .files
-        case .outline: .outline
-        case .annotations: .annotations
-        default: nil
-        }
-        if isWide, let tab {
+        if isWide, case .contents = sheetKind {
             withAnimation(.easeOut(duration: 0.3)) {
                 second = nil // the panel and the second page share the left half
-                if panelVisible && panelTab == tab { panelVisible = false } else { panelTab = tab; panelVisible = true }
+                panelVisible.toggle()
             }
         } else {
             sheet = sheetKind

@@ -26,6 +26,7 @@ var failures = 0
 runExportTests()
 runFolderTests()
 runEpubTests()
+runContentsTests()
 runSettingsTests()
 
 print(failures == 0 ? "swift: all passed" : "swift: \(failures) failed")

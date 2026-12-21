@@ -3,8 +3,12 @@ import SwiftUI
 // MARK: - Highlights
 
 struct AnnotationsList: View {
+    /// Which marks the list shows: the Contents panel has a tab for each kind.
+    enum Show { case all, bookmarks, highlights }
+
     let annotations: [Annotation]
     let unattached: Set<UUID>
+    var show: Show = .all
     /// Offered in the empty state; `nil` when no document is open.
     var onBookmarkPage: (() -> Void)? = nil
     let onSelect: (Annotation) -> Void
@@ -17,16 +21,42 @@ struct AnnotationsList: View {
     @State private var draft = ""
     @FocusState private var renameFocused: Bool
 
+    private var shown: [Annotation] {
+        switch show {
+        case .all: annotations
+        case .bookmarks: annotations.filter(\.isBookmark)
+        case .highlights: annotations.filter { !$0.isBookmark }
+        }
+    }
+
     var body: some View {
+        let annotations = shown
         if annotations.isEmpty {
-            ContentUnavailableView {
-                Label("Nothing marked yet", systemImage: "bookmark")
-            } description: {
-                Text("Select text to highlight it, or bookmark a page to come back to it.")
-            } actions: {
-                if let onBookmarkPage {
-                    Button("Bookmark this page", systemImage: "bookmark", action: onBookmarkPage)
-                        .buttonStyle(.bordered)
+            switch show {
+            case .bookmarks:
+                ContentUnavailableView {
+                    Label("No bookmarks here", systemImage: "bookmark")
+                } description: {
+                    Text("Bookmark a page to come back to it.")
+                } actions: {
+                    if let onBookmarkPage {
+                        Button("Bookmark This Page", systemImage: "bookmark", action: onBookmarkPage)
+                            .buttonStyle(.bordered)
+                    }
+                }
+            case .highlights:
+                ContentUnavailableView("No highlights here", systemImage: "highlighter",
+                                       description: Text("Select some text, then choose a colour to highlight it."))
+            case .all:
+                ContentUnavailableView {
+                    Label("Nothing marked yet", systemImage: "bookmark")
+                } description: {
+                    Text("Select text to highlight it, or bookmark a page to come back to it.")
+                } actions: {
+                    if let onBookmarkPage {
+                        Button("Bookmark this page", systemImage: "bookmark", action: onBookmarkPage)
+                            .buttonStyle(.bordered)
+                    }
                 }
             }
         } else {

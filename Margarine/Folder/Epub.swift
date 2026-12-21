@@ -15,12 +15,28 @@ nonisolated struct EpubBook: Sendable {
         var title: String
     }
 
+    /// One entry of the book's own table of contents: a place in a chapter file, with the entries
+    /// nested under it (a part's chapters, a chapter's sections).
+    struct TOCEntry: Sendable, Equatable {
+        var title: String
+        /// The chapter file's path in the archive; always one of `Outline.chapters`.
+        var entry: String
+        /// The id within the file the entry points to, if any.
+        var fragment: String?
+        var children: [TOCEntry] = []
+        /// False for a heading with no link of its own (a part's title), which leads to its first child.
+        var hasOwnLink = true
+    }
+
     struct Outline: Sendable {
         var title: String
         var authors: [String]
         var language: String?
         /// In reading order: the spine's main sequence, then its other parts (notes, answers).
         var chapters: [Chapter]
+        /// The table of contents as the publisher wrote it, nesting and anchors kept. Empty when the
+        /// book has none, or none that points at its chapters.
+        var toc: [TOCEntry] = []
     }
 
     enum EpubError: LocalizedError, Equatable {
@@ -86,33 +102,46 @@ nonisolated struct EpubBook: Sendable {
         let order = main + extra
         guard !order.isEmpty else { throw EpubError.noChapters }
 
-        // Chapter titles from the table of contents: EPUB 3's nav document, else EPUB 2's NCX.
-        var titles: [String: String] = [:]
-        func addTitle(href: String, label: String, base: String) {
+        // The table of contents: EPUB 3's nav document, else EPUB 2's NCX. Entries that point
+        // outside the spine are dropped (a group with no link of its own goes where its first child goes).
+        let spineSet = Set(order)
+        let target: (String, String) -> (entry: String, fragment: String?)? = { href, base in
+            guard !Self.hasScheme(href) else { return nil }
             let resolved = Self.resolve(Self.stripFragment(href), from: base)
             let path = zip.entry(resolved)?.path ?? resolved
-            if titles[path] == nil, !label.isEmpty { titles[path] = label }
+            guard spineSet.contains(path) else { return nil }
+            let fragment = href.firstIndex(of: "#").map { String(href[href.index(after: $0)...]) }
+            return (path, fragment.flatMap { $0.isEmpty ? nil : ($0.removingPercentEncoding ?? $0) })
         }
+        var toc: [TOCEntry] = []
         if let nav = manifest.values.first(where: { $0.properties.contains("nav") }),
            let text = try? zip.readText(nav.path) {
             let doc = HTMLTree.parse(text)
             let navs = doc.all(named: "nav")
-            let toc = navs.first { $0.epubTypes.contains("toc") || $0.roles.contains("doc-toc") } ?? navs.first
-            for link in toc?.all(named: "a") ?? [] {
-                if let href = link.attr("href") { addTitle(href: href, label: link.flatText, base: Self.directory(of: nav.path)) }
+            let tocNav = navs.first { $0.epubTypes.contains("toc") || $0.roles.contains("doc-toc") } ?? navs.first
+            if let list = tocNav?.first(named: "ol") {
+                toc = Self.navEntries(list, base: Self.directory(of: nav.path), target: target)
             }
         }
-        if titles.isEmpty {
+        if toc.isEmpty {
             let ncx = spine?.attr("toc").flatMap { manifest[$0] }
                 ?? manifest.values.first(where: { $0.mediaType == "application/x-dtbncx+xml" })
-            if let ncx, let text = try? zip.readText(ncx.path) {
-                for point in HTMLTree.parse(text).all(named: "navpoint") {
-                    if let src = point.first(named: "content")?.attr("src") {
-                        addTitle(href: src, label: point.first(named: "navlabel")?.flatText ?? "", base: Self.directory(of: ncx.path))
-                    }
-                }
+            if let ncx, let text = try? zip.readText(ncx.path), let map = HTMLTree.parse(text).first(named: "navmap") {
+                toc = Self.ncxEntries(map, base: Self.directory(of: ncx.path), target: target)
             }
         }
+
+        // Each file's title is the first contents entry that points into it.
+        var titles: [String: String] = [:]
+        func collectTitles(_ entries: [TOCEntry]) {
+            for entry in entries {
+                // A part borrows its first chapter's place, not its name: the chapter names the file.
+                if !entry.hasOwnLink { collectTitles(entry.children) }
+                if titles[entry.entry] == nil { titles[entry.entry] = entry.title }
+                if entry.hasOwnLink { collectTitles(entry.children) }
+            }
+        }
+        collectTitles(toc)
 
         var chapters: [Chapter] = []
         for (index, path) in order.enumerated() {
@@ -121,7 +150,80 @@ nonisolated struct EpubBook: Sendable {
             chapters.append(Chapter(entry: path, title: title))
         }
         outline = Outline(title: title.isEmpty ? "Untitled Book" : title, authors: names,
-                          language: language, chapters: chapters)
+                          language: language, chapters: chapters, toc: toc)
+    }
+
+    /// An EPUB 3 nav list: `<ol><li><a href>Title</a><ol>…</ol></li>…</ol>`. A `<span>` heading
+    /// with no link (a part's title, say) leads to its first child.
+    static func navEntries(_ list: HTMLNode, base: String,
+                           target: (String, String) -> (entry: String, fragment: String?)?) -> [TOCEntry] {
+        var out: [TOCEntry] = []
+        for item in list.elements where item.localName == "li" {
+            /// Inside a nested list of this item: a child entry's label, not this one's.
+            func isNested(_ node: HTMLNode) -> Bool {
+                var parent = node.parent
+                while let p = parent, p !== item {
+                    if p.localName == "ol" { return true }
+                    parent = p.parent
+                }
+                return false
+            }
+            let label = item.elements.first { $0.localName == "a" || $0.localName == "span" }
+                ?? item.first { ($0.localName == "a" || $0.localName == "span") && !isNested($0) }
+            let children = item.elements.first { $0.localName == "ol" }.map { navEntries($0, base: base, target: target) } ?? []
+            let title = label.map { Self.cleanLabel($0.flatText) } ?? ""
+            if let entry = makeEntry(title: title, href: label?.attr("href"), base: base, children: children, target: target) {
+                out.append(entry)
+            } else {
+                out += children // a heading that leads nowhere: its children move up a level
+            }
+        }
+        return out
+    }
+
+    /// An EPUB 2 NCX `<navMap>`: nested `<navPoint>`s, each with a `<navLabel>` and a `<content src>`.
+    static func ncxEntries(_ parent: HTMLNode, base: String,
+                           target: (String, String) -> (entry: String, fragment: String?)?) -> [TOCEntry] {
+        var out: [TOCEntry] = []
+        for point in parent.elements where point.localName == "navpoint" {
+            let children = ncxEntries(point, base: base, target: target)
+            let title = Self.cleanLabel(point.elements.first { $0.localName == "navlabel" }?.flatText ?? "")
+            let src = point.elements.first { $0.localName == "content" }?.attr("src")
+            if let entry = makeEntry(title: title, href: src, base: base, children: children, target: target) {
+                out.append(entry)
+            } else {
+                out += children
+            }
+        }
+        return out
+    }
+
+    private static func makeEntry(title: String, href: String?, base: String, children: [TOCEntry],
+                                  target: (String, String) -> (entry: String, fragment: String?)?) -> TOCEntry? {
+        guard !title.isEmpty else { return nil }
+        if let href, let place = target(href, base) {
+            return TOCEntry(title: title, entry: place.entry, fragment: place.fragment, children: children)
+        }
+        guard let first = children.first else { return nil }
+        return TOCEntry(title: title, entry: first.entry, fragment: first.fragment, children: children, hasOwnLink: false)
+    }
+
+    /// Contents labels as shown: runs of whitespace (line breaks in the source) become one space.
+    static func cleanLabel(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// Every entry of the contents, depth first.
+    var tocEntries: [TOCEntry] {
+        var out: [TOCEntry] = []
+        func walk(_ entries: [TOCEntry]) {
+            for entry in entries {
+                out.append(entry)
+                walk(entry.children)
+            }
+        }
+        walk(outline.toc)
+        return out
     }
 
     // MARK: Helpers
@@ -203,7 +305,8 @@ nonisolated struct EpubBook: Sendable {
     /// Every place a link in the book points to, as "archive path#id". Only these ids get an
     /// anchor in the Markdown, so the chapters aren't strewn with the ids books put on every line.
     func linkTargets() -> Set<String> {
-        var out: Set<String> = []
+        // The contents' anchors too: the Contents panel goes to them.
+        var out = Set(tocEntries.compactMap { entry in entry.fragment.map { entry.entry + "#" + $0 } })
         guard let pattern = try? NSRegularExpression(pattern: #"href\s*=\s*["']([^"']*#[^"']+)["']"#) else { return out }
         for chapter in outline.chapters {
             guard let text = try? zip.readText(chapter.entry) else { continue }
