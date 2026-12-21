@@ -685,7 +685,8 @@ details.mg-callout > summary { cursor: pointer; padding-bottom: 0.5em; }
 }
 
 .mg-curl-shade,
-.mg-curl-flap {
+.mg-curl-flap,
+.mg-curl-gloss {
   position: absolute;
   left: 0;
   top: 0;
@@ -712,4 +713,20 @@ details.mg-callout > summary { cursor: pointer; padding-bottom: 0.5em; }
       rgba(255, 255, 255, 0) 42%,
       rgba(0, 0, 0, 0.04) 100%),
     var(--paper-back);
+}
+
+/* In a two-page spread the back of the page is the next left-hand page: plain page colour, with its
+   text laid on it (z-index 6, set in reader.js) and the same light over both (the gloss), which
+   fades as the page lands. */
+.mg-curl-flap.mg-spread { background: var(--bg); }
+
+.mg-curl-gloss {
+  z-index: 7;
+  background:
+    linear-gradient(to left,
+      rgba(0, 0, 0, 0.16) 0,
+      rgba(0, 0, 0, 0.03) 7%,
+      rgba(255, 255, 255, 0.16) 18%,
+      rgba(255, 255, 255, 0) 42%,
+      rgba(0, 0, 0, 0.04) 100%);
 }

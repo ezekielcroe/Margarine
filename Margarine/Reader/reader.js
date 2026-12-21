@@ -932,11 +932,7 @@
     render(n);
     if (animate) {
       const { leaving } = peek;
-      for (const { name, range } of leaving.ranges) {
-        let h = CSS.highlights.get(name);
-        if (!h) { h = new Highlight(); CSS.highlights.set(name, h); }
-        h.add(range);
-      }
+      paintRanges(leaving.ranges);
       // A curl or a fade lays the leaving page over the new one; only a slide moves them apart.
       if (style === 'curl') { peek.curl = startCurl(leaving, dir, y); return peek; }
       if (style === 'fade') { startFade(leaving); return peek; }
@@ -1015,7 +1011,20 @@
     content.style.transition = 'none';
     content.style.transform = `translate3d(${-S.page * S.stride}px,0,0)`;
     peek.leaving.el.remove();
-    for (const { name, range } of peek.leaving.ranges) {
+    unpaintRanges(peek.leaving.ranges);
+  }
+
+  /** Highlights drawn on a copy of the page (its ranges are its own, mapped from #content). */
+  function paintRanges(ranges) {
+    for (const { name, range } of ranges) {
+      let h = CSS.highlights.get(name);
+      if (!h) { h = new Highlight(); CSS.highlights.set(name, h); }
+      h.add(range);
+    }
+  }
+
+  function unpaintRanges(ranges) {
+    for (const { name, range } of ranges) {
       const h = CSS.highlights.get(name);
       if (h) h.delete(range);
     }
@@ -1023,24 +1032,27 @@
 
   // ------------------------------------------------------------ page turns
 
-  /** 'curl', 'slide' or 'fade', as chosen; 'none' with Reduce Motion. Two-page spreads slide for now:
-   *  a curl there would turn the right-hand page over the spine. */
+  /** 'curl', 'slide' or 'fade', as chosen; 'none' with Reduce Motion. */
   function turnStyle() {
     if (reduceMotion.matches) return 'none';
-    const style = S.settings.pageTurn || 'slide';
-    return style === 'curl' && S.columns > 1 ? 'slide' : style;
+    return S.settings.pageTurn || 'slide';
   }
 
   // The curl's own layers, inside the pager. Paper lies under the turning page wherever it still lies
   // flat (pages are text on a clear background); the flap is the turned-over part, showing the back
-  // of the paper; the shade is the shadow it casts on the page beneath.
+  // of the paper; the shade is the shadow it casts on the page beneath. In a spread the back of the
+  // page is the next left-hand page: its text (a copy of that spread, see startCurl) lies on the
+  // flap, and the gloss shades the flap over it.
   const turnPaper = document.createElement('div');
   turnPaper.className = 'mg-turn-paper';
   const curlShade = document.createElement('div');
   curlShade.className = 'mg-curl-shade';
   const curlFlap = document.createElement('div');
   curlFlap.className = 'mg-curl-flap';
-  for (const el of [turnPaper, curlShade, curlFlap]) {
+  const curlGloss = document.createElement('div');
+  curlGloss.className = 'mg-curl-gloss';
+  const curlLayers = [turnPaper, curlShade, curlFlap, curlGloss];
+  for (const el of curlLayers) {
     el.hidden = true;
     el.setAttribute('aria-hidden', 'true');
     pager.append(el);
@@ -1052,6 +1064,7 @@
     closePopover();
     const style = turnStyle();
     const turn = { dir, style, oldPage: S.page, leaving: copyVisiblePage() };
+    paintRanges(turn.leaving.ranges);
     goToPage(S.page + dir, false, true);
     if (style === 'curl') turn.curl = startCurl(turn.leaving, dir, y);
     else startFade(turn.leaving);
@@ -1091,7 +1104,7 @@
     const c = turn.curl;
     const to = (c.dir > 0) === commit ? c.turned : c.flat;
     const distance = Math.hypot(to.x - c.P.x, to.y - c.P.y);
-    const ms = tapped ? 460 : Math.round(Math.max(170, 420 * distance / (2 * c.W)));
+    const ms = tapped ? (c.spread ? 540 : 460) : Math.round(Math.max(170, 420 * distance / (2 * c.pw)));
     // Lifted towards the middle of the page, so a tap turns the corner over rather than sliding it.
     const lift = tapped ? (c.cy > c.H / 2 ? 1 : -1) * c.H * 0.16 : 0;
     playCurl(c, to, ms, lift, tapped, done);
@@ -1121,53 +1134,83 @@
   }
 
   /** Sets a curl up. The sheet is the page that moves: forward, the copy of the page being left,
-   *  curling away from its right edge; back, the page coming (#content), curling in over the page
-   *  being left. `y` is the height of the corner that is lifted. */
+  *  curling away from its right edge; back, the page coming (#content), curling in over the page
+  *  being left. `y` is the height of the corner that is lifted.
+  *
+  *  In a spread only the right-hand page turns, about the spine in the middle of the screen. The
+  *  sheet is then the spread whose right page turns (the one being left, going forward), shown
+  *  whole on the left and where its right page still lies flat; beneath it, only the right page
+  *  of the other spread shows. The back of the turning page is the other spread's left page: a copy
+  *  of that spread, mirrored about the spine and then across the fold, lies on the flap, and lands
+  *  exactly on the left page when the turn is done. */
   function startCurl(leaving, dir, y) {
     const W = window.innerWidth;
     const H = window.innerHeight;
+    const spread = S.columns > 1;
     const sheet = dir > 0 ? leaving.el : content;
     const under = dir > 0 ? content : leaving.el;
+    const x0 = spread ? W / 2 : 0; // the spine: the turning page's left edge
+    const pw = W - x0; // the turning page's width
     sheet.style.clipPath = '';
-    under.style.clipPath = '';
+    under.style.clipPath = spread ? polygon(toLocal(placement(under), rect(x0, W, H))) : '';
     under.style.zIndex = '1';
     turnPaper.style.zIndex = '2';
     sheet.style.zIndex = '3';
     const cy = Math.max(0, Math.min(H, y == null ? H * 0.9 : y));
-    const c = {
-      dir, W, H, cy, sheet, under,
-      // Where the sheet is drawn, to turn screen points into its own.
-      left: sheet.offsetLeft,
-      top: sheet.offsetTop,
-      tx: new DOMMatrixReadOnly(getComputedStyle(sheet).transform).m41 || 0,
+    const c = Object.assign(placement(sheet), {
+      dir, W, H, cy, x0, pw, spread, sheet, under,
       flat: { x: W, y: cy }, // the corner where it lies
-      turned: { x: -W, y: cy }, // all the way over: the fold is at the spine
+      turned: { x: x0 - pw, y: cy }, // all the way over: the fold is at the spine
+      back: spread ? copyLayer(under, dir > 0 ? contentRanges() : leaving.ranges) : null,
       P: null,
-    };
+    });
+    if (c.back) {
+      Object.assign(c.back.el.style, { zIndex: '6', transformOrigin: '0 0' });
+      paintRanges(c.back.ranges);
+    }
+    curlFlap.classList.toggle('mg-spread', spread);
     turnPaper.hidden = curlShade.hidden = curlFlap.hidden = false;
+    curlGloss.hidden = !spread;
     drawCurl(c, dir > 0 ? c.flat : c.turned);
     return c;
   }
 
+  /** Where an element is drawn: its box in the pager, and how far its pages are slid along. */
+  function placement(el) {
+    const t = getComputedStyle(el).transform;
+    return { left: el.offsetLeft, top: el.offsetTop, tx: t && t !== 'none' ? new DOMMatrixReadOnly(t).m41 : 0 };
+  }
+
+  /** Screen points in an element's own coordinates (where its clip-path is drawn). */
+  function toLocal(at, points) {
+    return points.map(([x, y]) => [x - at.left - at.tx, y - at.top]);
+  }
+
+  function rect(x0, x1, H) {
+    return [[x0, 0], [x1, 0], [x1, H], [x0, H]];
+  }
+
   /** Where the corner is during a drag: forward it follows the finger; back, the page comes in from
-   *  beyond the left edge, twice as fast, so a drag across the screen lays it flat. */
+   *  its turned-over place, which for a single page is beyond the left edge, so it moves twice as fast
+   *  there and a drag across the screen lays it flat. */
   function curlPoint(c, dx, dy) {
     // Pulled back the other way, the page only lies flat (or stays turned): it can't go past either.
-    return c.dir > 0 ? { x: c.W + Math.min(dx, 0), y: c.cy + dy } : { x: -c.W + 2 * Math.max(dx, 0), y: c.cy + dy };
+    if (c.dir > 0) return { x: c.flat.x + Math.min(dx, 0), y: c.cy + dy };
+    return { x: c.turned.x + (2 * c.pw / c.W) * Math.max(dx, 0), y: c.cy + dy };
   }
 
   /** Draws the page with its corner at P. The fold is the line halfway between where the corner
    *  lies and P, at right angles to the line joining them. In a frame on the fold (a: across it,
    *  towards the corner; b: along it), the page beyond the fold is mirrored onto the near side. */
   function drawCurl(c, P0) {
-    const { W, H, cy } = c;
+    const { W, H, cy, x0, pw } = c;
     // The page is held at the spine: its corner can't be pulled farther from the spine than the page is wide.
     let px = P0.x;
     let py = P0.y;
-    const reachFromSpine = Math.hypot(px, py - cy);
-    if (reachFromSpine > W) {
-      px = px * W / reachFromSpine;
-      py = cy + (py - cy) * W / reachFromSpine;
+    const reachFromSpine = Math.hypot(px - x0, py - cy);
+    if (reachFromSpine > pw) {
+      px = x0 + (px - x0) * pw / reachFromSpine;
+      py = cy + (py - cy) * pw / reachFromSpine;
     }
     c.P = { x: px, y: py };
     let ux = W - px;
@@ -1176,22 +1219,26 @@
     if (len < 1) {
       c.sheet.style.clipPath = '';
       turnPaper.style.clipPath = '';
-      curlShade.style.visibility = curlFlap.style.visibility = 'hidden';
+      curlShade.style.visibility = curlFlap.style.visibility = curlGloss.style.visibility = 'hidden';
+      if (c.back) c.back.el.style.visibility = 'hidden';
       return;
     }
-    curlShade.style.visibility = curlFlap.style.visibility = '';
+    curlShade.style.visibility = curlFlap.style.visibility = curlGloss.style.visibility = '';
     ux /= len;
     uy /= len;
     const mx = (W + px) / 2;
     const my = (cy + py) / 2;
     const toFrame = ([x, y]) => [(x - mx) * ux + (y - my) * uy, (y - my) * ux - (x - mx) * uy];
     const toScreen = ([a, b]) => [mx + a * ux - b * uy, my + a * uy + b * ux];
-    const page = [[0, 0], [W, 0], [W, H], [0, H]].map(toFrame);
+    const page = rect(x0, W, H).map(toFrame);
     const lying = clipHalf(page, false).map(toScreen);
     const folded = clipHalf(page, true);
 
     turnPaper.style.clipPath = polygon(lying);
-    c.sheet.style.clipPath = polygon(lying.map(([x, y]) => [x - c.left - c.tx, y - c.top]));
+    // In a spread the sheet's left page stays where it is, beside what is left of its right page.
+    c.sheet.style.clipPath = c.spread
+      ? shapes([rect(0, x0, H), lying].map((points) => toLocal(c, points)))
+      : polygon(toLocal(c, lying));
 
     let reach = 0;
     for (const [a] of folded) reach = Math.max(reach, a);
@@ -1199,13 +1246,47 @@
     // The flap reaches a hair past the fold: edges meeting exactly on it leave a seam that shows the
     // text beneath, a dotted line along the fold.
     const SEAM = 1.5;
+    const flapClip = polygon(folded.map(([a, b]) => [reach - a + (a < 0.01 ? SEAM : 0), b + span]));
     placeOnFold(curlFlap, ux, uy, mx, my, -reach, -span, reach + SEAM, 2 * span);
-    curlFlap.style.clipPath = polygon(folded.map(([a, b]) => [reach - a + (a < 0.01 ? SEAM : 0), b + span]));
+    curlFlap.style.clipPath = flapClip;
     const shade = Math.min(90, Math.max(10, reach * 0.55));
     placeOnFold(curlShade, ux, uy, mx, my, 0, -span, shade, 2 * span);
     curlShade.style.clipPath = polygon(folded.map(([a, b]) => [a, b + span]));
     // A sliver of a fold casts almost no shadow.
     curlShade.style.opacity = String(Math.min(1, reach / 60));
+
+    if (c.back) {
+      placeOnFold(curlGloss, ux, uy, mx, my, -reach, -span, reach + SEAM, 2 * span);
+      curlGloss.style.clipPath = flapClip;
+      // The shading goes as the page lands, so the new left page arrives plain.
+      const fromTurned = Math.hypot(px - c.turned.x, py - cy);
+      curlGloss.style.opacity = String(Math.min(1, fromTurned / (0.6 * pw)));
+      drawBack(c, ux, uy, mx, my, folded.map(toScreen));
+    }
+  }
+
+  /** The back of the turning page in a spread: the other spread's left page, carried by the fold.
+   *  A point X on the flap shows that spread at M(R(X)), M the mirror about the spine and R the
+   *  mirror across the fold; so the copy is drawn through R∘M (two mirrors: a turn, no reversal)
+   *  and clipped, in its own coordinates, to M of the folded part of the page. */
+  function drawBack(c, ux, uy, mx, my, foldedOnScreen) {
+    const b = c.back;
+    const X = 2 * c.x0; // M(x, y) = (X - x, y)
+    b.el.style.visibility = '';
+    b.el.style.clipPath = polygon(toLocal(b, foldedOnScreen.map(([x, y]) => [X - x, y])));
+    // R∘M(p) = A p + t, with A a turn through twice the fold's angle.
+    const cos2 = 2 * ux * ux - 1;
+    const sin2 = 2 * ux * uy;
+    const d = mx * ux + my * uy; // the fold's distance from the origin, along u
+    const tX = X * (1 - 2 * ux * ux) + 2 * d * ux;
+    const tY = -2 * X * ux * uy + 2 * d * uy;
+    // The copy's box turns about its own top-left (transform-origin 0 0), where its pages start at
+    // (left + tx, top) on screen; so the offset is A·(left + tx, top) + t − (left, top).
+    const ox = b.left + b.tx;
+    const oy = b.top;
+    const eX = cos2 * ox - sin2 * oy + tX - b.left;
+    const eY = sin2 * ox + cos2 * oy + tY - b.top;
+    b.el.style.transform = `matrix(${cos2},${sin2},${-sin2},${cos2},${eX},${eY})`;
   }
 
   /** Puts a box on the fold's frame: its top-left at (a0, b0), `w` across the fold and `h` along it. */
@@ -1231,6 +1312,13 @@
     return out;
   }
 
+  /** Several polygons as one clip-path (their union: none overlap, all wind the same way). */
+  function shapes(list) {
+    const parts = list.filter((p) => p.length >= 3)
+      .map((p) => 'M' + p.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join('L') + 'Z');
+    return parts.length ? `path('${parts.join(' ')}')` : 'polygon(0 0, 0 0, 0 0)';
+  }
+
   function polygon(points) {
     if (points.length < 3) return 'polygon(0 0, 0 0, 0 0)';
     return `polygon(${points.map(([x, y]) => `${x.toFixed(1)}px ${y.toFixed(1)}px`).join(',')})`;
@@ -1249,7 +1337,7 @@
 
   /** The turn is over: its layers go, and the copy of the old page with its highlights. */
   function releaseLayers(turn) {
-    for (const el of [turnPaper, curlShade, curlFlap]) {
+    for (const el of curlLayers) {
       el.hidden = true;
       el.style.clipPath = '';
       el.style.opacity = '';
@@ -1258,39 +1346,54 @@
     content.style.clipPath = '';
     content.style.zIndex = '';
     turn.leaving.el.remove();
-    for (const { name, range } of turn.leaving.ranges) {
-      const h = CSS.highlights.get(name);
-      if (h) h.delete(range);
+    unpaintRanges(turn.leaving.ranges);
+    const back = turn.curl && turn.curl.back;
+    if (back) {
+      back.el.remove();
+      unpaintRanges(back.ranges);
     }
+    curlFlap.classList.remove('mg-spread');
   }
 
-  /** Where #content is drawn right now, mid-drag or mid-turn included. */
-  function drawnX() {
-    const t = getComputedStyle(content).transform;
-    return t && t !== 'none' ? new DOMMatrixReadOnly(t).m41 : 0;
-  }
 
   /** A copy of the page on screen, laid over it, to leave while the next document comes in. It keeps
    *  the id so the reader styles apply; it comes after #content, so getElementById still finds the
    *  original. Its highlights are copied too (they are ranges in the original, not marks in the text). */
   function copyVisiblePage() {
-    const copy = content.cloneNode(true);
+    const { el, ranges } = copyLayer(content, contentRanges());
+    return { el, page: S.page, ranges };
+  }
+
+  /** The highlights on #content, as copyLayer takes them. */
+  function contentRanges() {
+    const out = [];
+    if (!highlightsSupported()) return out;
+    for (const a of S.annotations) {
+      const range = S.ranges.get(a.id);
+      if (!range) continue;
+      out.push({ name: 'mg-' + (a.color || 'yellow'), range });
+      if (a.note) out.push({ name: 'mg-note', range });
+    }
+    return out;
+  }
+
+  /** A copy of `src` (#content or a copy of it), drawn where it is, with its highlights' ranges
+   *  mapped into the copy (painted by whoever shows it, see paintRanges). */
+  function copyLayer(src, ranges) {
+    const at = placement(src);
+    const copy = src.cloneNode(true);
     copy.setAttribute('aria-hidden', 'true');
     copy.style.pointerEvents = 'none';
     copy.style.transition = 'none';
-    copy.style.transform = `translate3d(${drawnX()}px,0,0)`;
-    const ranges = [];
-    if (highlightsSupported()) {
-      for (const a of S.annotations) {
-        const r = S.ranges.get(a.id);
-        const mapped = r && mapRange(r, content, copy);
-        if (!mapped) continue;
-        ranges.push({ name: 'mg-' + (a.color || 'yellow'), range: mapped });
-        if (a.note) ranges.push({ name: 'mg-note', range: mapped });
-      }
+    copy.style.clipPath = '';
+    copy.style.transform = `translate3d(${at.tx}px,0,0)`;
+    const mapped = [];
+    for (const { name, range } of ranges) {
+      const r = mapRange(range, src, copy);
+      if (r) mapped.push({ name, range: r });
     }
-    content.after(copy);
-    return { el: copy, page: S.page, ranges };
+    src.after(copy);
+    return Object.assign(at, { el: copy, ranges: mapped });
   }
 
   function mapRange(range, from, to) {
