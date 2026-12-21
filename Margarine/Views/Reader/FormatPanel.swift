@@ -102,6 +102,9 @@ private struct ReadingLayoutRows: View {
             }
             .pickerStyle(.segmented)
             if store.settings.mode == .paged {
+                Picker("Page turn", selection: $store.settings.pageTurn) {
+                    ForEach(ReaderSettings.PageTurn.allCases) { Text($0.label).tag($0) }
+                }
                 Toggle("Two pages on wide screens", isOn: $store.settings.spread)
             }
             VStack(alignment: .leading) {

@@ -670,3 +670,46 @@ details.mg-callout > summary { cursor: pointer; padding-bottom: 0.5em; }
   color: var(--accent);
   font: 600 14px -apple-system, system-ui, sans-serif;
 }
+
+/* --------------------------------------------------------------- page turns
+   Drawn by reader.js (see drawCurl): paper under the part of the turning page still lying flat,
+   the turned-over flap showing the back of the paper, and the shadow it casts past the fold. */
+:root { --paper-back: color-mix(in srgb, var(--bg) 93%, #000); }
+:root[data-theme='dark'], :root[data-theme='black'] { --paper-back: color-mix(in srgb, var(--bg) 90%, #fff); }
+
+.mg-turn-paper {
+  position: absolute;
+  inset: 0;
+  background: var(--bg);
+  pointer-events: none;
+}
+
+.mg-curl-shade,
+.mg-curl-flap {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+  will-change: transform, clip-path;
+}
+
+/* The fold is the box's left edge: darkest there, gone a little way onto the page beneath. */
+.mg-curl-shade {
+  z-index: 4;
+  background: linear-gradient(to right, rgba(0, 0, 0, 0.26), rgba(0, 0, 0, 0.08) 40%, rgba(0, 0, 0, 0));
+}
+
+/* The fold is the box's right edge. The paper rounds over it: shaded right at the fold, a soft
+   highlight where it turns towards the light, then the plain back of the page. */
+.mg-curl-flap {
+  z-index: 5;
+  background:
+    linear-gradient(to left,
+      rgba(0, 0, 0, 0.16) 0,
+      rgba(0, 0, 0, 0.03) 7%,
+      rgba(255, 255, 255, 0.16) 18%,
+      rgba(255, 255, 255, 0) 42%,
+      rgba(0, 0, 0, 0.04) 100%),
+    var(--paper-back);
+}
