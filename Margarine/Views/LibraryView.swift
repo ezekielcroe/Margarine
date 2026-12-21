@@ -16,24 +16,29 @@ struct LibraryView: View {
     @State private var showSettings = false
     /// Set when the reader removes the welcome tour, so it stays removed until they ask for it again.
     @AppStorage("welcomeTourRemoved") private var tourRemoved = false
+    /// The cover a folder opens out of, and closes back into.
+    @Namespace private var zoom
+    @State private var openedFrom: CoverPlace = .shelf
+
+    /// The folder read last, for the card at the top.
+    private var current: LibraryFolder? {
+        folders.filter { $0.lastDocumentPath != nil }.max { ($0.lastOpenedAt ?? .distantPast) < ($1.lastOpenedAt ?? .distantPast) }
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
-            List {
-                Section {
-                    ForEach(folders) { folder in
-                        NavigationLink(value: folder) { FolderRow(folder: folder) }
-                            .swipeActions {
-                                Button(role: .destructive) { pendingRemoval = folder } label: {
-                                    Label("Remove", systemImage: "minus.circle")
-                                }
-                            }
-                    }
-                } footer: {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    if let current { ContinueCard(folder: current, zoom: zoom) { open(current, from: .card) } }
+                    ShelfGrid(folders: folders, zoom: zoom, onOpen: { open($0, from: .shelf) }, onRemove: { pendingRemoval = $0 })
                     if !folders.isEmpty {
-                        Text("Margarine reads your Markdown files where they are and never changes them.")
+                        Text("Margarine reads your files where they are and never changes them.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
             }
             .overlay {
                 if folders.isEmpty {
@@ -64,6 +69,7 @@ struct LibraryView: View {
             }
             .navigationDestination(for: LibraryFolder.self) { folder in
                 FolderReaderView(folder: folder)
+                    .navigationTransition(.zoom(sourceID: openedFrom.id(for: folder), in: zoom))
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.folder, .epub]) { result in
                 switch result {
@@ -72,7 +78,7 @@ struct LibraryView: View {
                 }
             }
             .confirmationDialog(
-                "Remove “\(pendingRemoval?.name ?? "")” from your Library?",
+                "Remove “\(pendingRemoval?.displayTitle ?? "")” from your Library?",
                 isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
                 titleVisibility: .visible,
                 presenting: pendingRemoval
@@ -87,6 +93,8 @@ struct LibraryView: View {
             } message: { folder in
                 if folder.isSample {
                     Text("Any highlights you made in the tour are deleted with it. You can bring the tour back any time from Settings.")
+                } else if folder.isBook {
+                    Text("The book’s file isn’t touched. Kept highlights come back if you add the book again.")
                 } else {
                     Text("The folder and its files aren’t touched. Kept highlights come back if you add the folder again.")
                 }
@@ -108,6 +116,11 @@ struct LibraryView: View {
         }
     }
 
+    private func open(_ folder: LibraryFolder, from place: CoverPlace) {
+        openedFrom = place
+        path = [folder]
+    }
+
     /// Opens the folder a link points to; its reader then goes to the place. A folder removed and
     /// added again has a new ID, so the folder's name is tried when the ID isn't found.
     private func resolveIncomingLink() {
@@ -124,7 +137,7 @@ struct LibraryView: View {
         link.folderID = folder.id
         showSettings = false
         router.pending = link
-        if path.last?.id != folder.id { path = [folder] }
+        if path.last?.id != folder.id { open(folder, from: .shelf) }
     }
 
     /// The welcome tour's folder, added to the Library if it isn't there.
@@ -149,7 +162,7 @@ struct LibraryView: View {
             failure = Failure(title: "Couldn’t add the welcome tour", message: "Margarine couldn’t save it to your Library. Try again.")
             return
         }
-        path = [folder]
+        open(folder, from: .shelf)
     }
 
     private func addFolder(_ url: URL) {
@@ -163,7 +176,7 @@ struct LibraryView: View {
         let isBook = FolderScanner.isBook(url.lastPathComponent) && !url.hasDirectoryPath
         let name = isBook ? url.deletingPathExtension().lastPathComponent : url.lastPathComponent
         if let existing = folders.first(where: { !$0.isSample && $0.name == name && sameFolder($0, url) }) {
-            path = [existing]
+            open(existing, from: .shelf)
             return
         }
         let folder = LibraryFolder(name: name, bookmark: bookmark)
@@ -171,7 +184,7 @@ struct LibraryView: View {
         context.insert(folder)
         do {
             try context.save()
-            path = [folder]
+            open(folder, from: .shelf)
         } catch {
             context.rollback()
             failure = Failure(title: "Couldn’t add folder", message: "Margarine couldn’t save it to your Library. Try again.")
@@ -184,7 +197,8 @@ struct LibraryView: View {
     }
 
     private func remove(_ folder: LibraryFolder, deleteAnnotations: Bool) {
-        let name = folder.name
+        let name = folder.displayTitle
+        let coverID = folder.id
         do {
             if deleteAnnotations {
                 let id = folder.id
@@ -195,6 +209,7 @@ struct LibraryView: View {
             context.delete(folder)
             try context.save()
             if wasSample { tourRemoved = true }
+            CoverStore.shared.forget(coverID)
         } catch {
             // All or nothing: never leave a folder half removed, with some of its highlights gone.
             context.rollback()
@@ -209,29 +224,4 @@ private struct Failure {
 
     static let add = Failure(title: "Couldn’t add folder",
                              message: "Margarine couldn’t get permission to read that folder. Try choosing it again in Files.")
-}
-
-private struct FolderRow: View {
-    let folder: LibraryFolder
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: folder.isSample || folder.isBook ? "book.closed" : "folder")
-                .font(.title3)
-                .foregroundStyle(.tint)
-                .frame(width: 32)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(folder.name).font(.body.weight(.medium))
-                Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
-    private var subtitle: String {
-        if let last = folder.lastDocumentPath {
-            return "Continue: " + (folder.lastDocumentTitle ?? FolderScanner.title(forFileName: (last as NSString).lastPathComponent))
-        }
-        return folder.isSample ? "A short tour of Margarine" : "Not started"
-    }
 }

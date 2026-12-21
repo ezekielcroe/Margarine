@@ -135,7 +135,7 @@ struct FolderReaderView: View {
                 if wide, let second {
                     SplitReaderPane(
                         second: second,
-                        title: second.controller.info?.title ?? second.path.map(session.title(for:)) ?? folder.name,
+                        title: second.controller.info?.title ?? second.path.map(session.title(for:)) ?? folder.displayTitle,
                         background: theme.background,
                         scrollEnabled: store.settings.mode == .scroll,
                         headings: second.controller.info?.headings ?? [],
@@ -168,7 +168,7 @@ struct FolderReaderView: View {
             }
         }
         .background(theme.background.ignoresSafeArea())
-        .navigationTitle(reader.info?.title ?? session.currentPath.map(session.title(for:)) ?? folder.name)
+        .navigationTitle(reader.info?.title ?? session.currentPath.map(session.title(for:)) ?? folder.lastDocumentTitle ?? folder.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarContent }
         .toolbar(chromeVisible ? .visible : .hidden, for: .navigationBar)
@@ -298,7 +298,7 @@ struct FolderReaderView: View {
         ContentUnavailableView {
             Label("“\(missing.title)” was moved or deleted", systemImage: "doc.questionmark")
         } description: {
-            Text("It’s no longer in “\(folder.name)”. Your highlights in it are kept, in case it comes back.")
+            Text("It’s no longer in “\(folder.displayTitle)”. Your highlights in it are kept, in case it comes back.")
         } actions: {
             if let next = missing.replacement {
                 Button("Open “\(session.title(for: next))”") { Task { await open(next) } }
@@ -410,7 +410,7 @@ struct FolderReaderView: View {
     private func contentsPanel(dismissOnSelect: Bool) -> some View {
         ContentsPanel(
             tab: $panelTab,
-            title: folder.name,
+            title: folder.displayTitle,
             subtitle: session.tree?.byline,
             contents: ContentsList(
                 nodes: session.contents,
@@ -578,7 +578,7 @@ struct FolderReaderView: View {
     private var previousPath: String? { session.currentPath.flatMap(session.previous(before:)) }
 
     private var documentTitle: String {
-        reader.info?.title ?? session.currentPath.map(session.title(for:)) ?? folder.name
+        reader.info?.title ?? session.currentPath.map(session.title(for:)) ?? folder.lastDocumentTitle ?? folder.displayTitle
     }
 
     /// "The Harbour · ¶12": the place, the same at any text size or screen.
@@ -1113,6 +1113,10 @@ struct FolderReaderView: View {
                 // Reading to the last page finishes a document; opening a short one, all of it on
                 // screen at once, doesn't (going on past its end does, below).
                 if byUser, progress >= 0.98 { docState.finished = true }
+            }
+            if let path = session.currentPath, folder.lastDocumentPath == path,
+               let overall = session.overallProgress(at: path, progress: progress), folder.progress != overall {
+                folder.progress = overall
             }
             // Reading on (scrolling, turning a page) puts the controls away.
             if byUser, chromeVisible, sheet == nil, Date.now.timeIntervalSince(renderedAt) > 1.0 {

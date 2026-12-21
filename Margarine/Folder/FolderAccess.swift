@@ -20,7 +20,7 @@ enum FolderAccess {
         return try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
     }
 
-    static func resolve(_ bookmark: Data) throws -> (url: URL, isStale: Bool) {
+    nonisolated static func resolve(_ bookmark: Data) throws -> (url: URL, isStale: Bool) {
         var stale = false
         let url = try URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
         return (url, stale)

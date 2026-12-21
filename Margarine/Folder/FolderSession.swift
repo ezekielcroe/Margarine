@@ -44,11 +44,16 @@ final class FolderSession {
                 : try resolveRoot()
             rootURL = url
             tree = await Task.detached(priority: .userInitiated) { FolderScanner.scan(root: url) }.value
+            if folder.isBook {
+                // Scanning has just read the outline, so this doesn't open the book again.
+                let outline = await Task.detached(priority: .userInitiated) { try? EpubCache.shared.outline(at: url) }.value
+                if let title = outline?.ownTitle, folder.bookTitle != title { folder.bookTitle = title }
+            }
             if tree?.documents.isEmpty ?? true {
-                errorMessage = "There are no Markdown files or EPUB books in “\(folder.name)” or its subfolders. Add some in the Files app, then try again."
+                errorMessage = "There are no Markdown files or EPUB books in “\(folder.displayTitle)” or its subfolders. Add some in the Files app, then try again."
             }
         } catch {
-            errorMessage = "Margarine can no longer reach “\(folder.name)”. If it was moved or renamed, remove it from your Library and add it again."
+            errorMessage = "Margarine can no longer reach “\(folder.displayTitle)”. If it was moved or renamed, remove it from your Library and add it again."
         }
     }
 
@@ -142,7 +147,13 @@ final class FolderSession {
     func book(of path: String) -> RenderPayload.Book? {
         guard let book = bookPath(of: path) else { return nil }
         let last = next(after: path).map { bookPath(of: $0) != book } ?? true
-        return .init(title: book.isEmpty ? folder.name : title(for: book), last: last)
+        return .init(title: book.isEmpty ? folder.displayTitle : title(for: book), last: last)
+    }
+
+    /// How far through the folder a place is: each document is one step, wherever its pages end.
+    func overallProgress(at path: String, progress: Double) -> Double? {
+        guard let index = documents.firstIndex(of: path) else { return nil }
+        return (Double(index) + min(max(progress, 0), 1)) / Double(documents.count)
     }
 
     /// A book still in iCloud, listed as one document.

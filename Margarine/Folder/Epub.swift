@@ -37,6 +37,12 @@ nonisolated struct EpubBook: Sendable {
         /// The table of contents as the publisher wrote it, nesting and anchors kept. Empty when the
         /// book has none, or none that points at its chapters.
         var toc: [TOCEntry] = []
+        /// The cover picture's path in the archive, when the book has one that can be drawn.
+        var cover: String?
+
+        static let untitled = "Untitled Book"
+        /// The title the book gives itself, or nil when it gives none.
+        var ownTitle: String? { title == Self.untitled ? nil : title }
     }
 
     enum EpubError: LocalizedError, Equatable {
@@ -88,6 +94,24 @@ nonisolated struct EpubBook: Sendable {
             manifest[id] = Item(path: path, mediaType: (item.attr("media-type") ?? "").lowercased(),
                                 properties: (item.attr("properties") ?? "").split(separator: " ").map(String.init))
         }
+
+        // The cover, as EPUB 3 marks it, then EPUB 2, then a picture named like one.
+        func picture(_ item: Item?) -> String? {
+            guard let item else { return nil }
+            if Self.isPicture(item.path, mediaType: item.mediaType) { return zip.contains(item.path) ? item.path : nil }
+            return Self.isChapter(item.path, mediaType: item.mediaType) ? Self.firstPicture(in: item.path, zip: zip) : nil
+        }
+        let coverID = metadata.all(named: "meta").first { $0.attr("name")?.lowercased() == "cover" }?.attr("content")
+        let coverPage = package.first(named: "guide")?.all(named: "reference")
+            .first { $0.attr("type")?.lowercased() == "cover" }?.attr("href")
+            .map { Self.resolve(Self.stripFragment($0), from: packageDir) }
+        let cover = picture(manifest.values.first { $0.properties.contains("cover-image") })
+            ?? picture(coverID.flatMap { manifest[$0] })
+            ?? coverPage.flatMap { zip.contains($0) ? Self.firstPicture(in: $0, zip: zip) : nil }
+            ?? manifest.sorted { $0.key < $1.key }.first { id, item in
+                Self.isPicture(item.path, mediaType: item.mediaType) && zip.contains(item.path)
+                    && (id.lowercased().contains("cover") || (item.path as NSString).lastPathComponent.lowercased().contains("cover"))
+            }?.value.path
 
         // Spine: the reading order.
         let spine = package.first(named: "spine")
@@ -149,8 +173,8 @@ nonisolated struct EpubBook: Sendable {
                 ?? Self.fallbackTitle(path: path, zip: zip, bookTitle: title, previous: chapters.last?.title, index: index)
             chapters.append(Chapter(entry: path, title: title))
         }
-        outline = Outline(title: title.isEmpty ? "Untitled Book" : title, authors: names,
-                          language: language, chapters: chapters, toc: toc)
+        outline = Outline(title: title.isEmpty ? Outline.untitled : title, authors: names,
+                          language: language, chapters: chapters, toc: toc, cover: cover)
     }
 
     /// An EPUB 3 nav list: `<ol><li><a href>Title</a><ol>…</ol></li>…</ol>`. A `<span>` heading
@@ -256,6 +280,22 @@ nonisolated struct EpubBook: Sendable {
         if mediaType == "application/xhtml+xml" || mediaType == "text/html" { return true }
         if !mediaType.isEmpty { return false }
         return ["xhtml", "html", "htm"].contains((path as NSString).pathExtension.lowercased())
+    }
+
+    /// A picture Margarine can draw as a cover. SVG is left out: a cover is decoded as a bitmap.
+    static func isPicture(_ path: String, mediaType: String) -> Bool {
+        if mediaType.contains("svg") { return false }
+        if !mediaType.isEmpty { return mediaType.hasPrefix("image/") }
+        return ["jpg", "jpeg", "png", "gif", "webp"].contains((path as NSString).pathExtension.lowercased())
+    }
+
+    /// The first picture on a page: a cover page holds an `<img>`, or an SVG `<image>` around one.
+    private static func firstPicture(in page: String, zip: ZipArchive) -> String? {
+        guard let text = try? zip.readText(page),
+              let node = HTMLTree.parse(text).first(where: { $0.localName == "img" || $0.localName == "image" }),
+              let href = node.attr("src") ?? node.attr("xlink:href") ?? node.attr("href"), !hasScheme(href) else { return nil }
+        let path = resolve(stripFragment(href), from: directory(of: page))
+        return isPicture(path, mediaType: "") ? zip.entry(path)?.path : nil
     }
 
     /// A chapter the contents don't name: its first heading, else its <title>, else "Cover" for a

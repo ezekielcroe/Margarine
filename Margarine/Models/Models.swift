@@ -11,11 +11,15 @@ final class LibraryFolder {
     var isSample: Bool = false
     /// An EPUB book added on its own rather than a folder.
     var isBook: Bool = false
+    /// The title a book gives itself. `name` stays the file's name: links and exports use that.
+    var bookTitle: String?
     var addedAt: Date = Date()
     var lastOpenedAt: Date?
     var lastDocumentPath: String?
     /// That document's title as the reader showed it (front matter or first heading), for the Library.
     var lastDocumentTitle: String?
+    /// How far through the whole folder or book the reader is (0...1), for the Library.
+    var progress: Double?
     /// Flavour override for every document in the folder (`nil` = detect automatically).
     var flavourOverride: String?
 
@@ -24,6 +28,9 @@ final class LibraryFolder {
         self.bookmark = bookmark
         self.isSample = isSample
     }
+
+    /// What to call it on screen.
+    var displayTitle: String { bookTitle ?? name }
 }
 
 /// Per-document reading state, keyed by folder + path relative to the folder root.
