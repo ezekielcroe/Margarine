@@ -13,6 +13,8 @@ nonisolated struct EpubBook: Sendable {
         /// The chapter's path in the archive ("OEBPS/text/ch01.xhtml").
         var entry: String
         var title: String
+        /// The size of the chapter's file, for how much of the book it is (see `ReadingSpan`).
+        var length = 0
     }
 
     /// One entry of the book's own table of contents: a place in a chapter file, with the entries
@@ -171,7 +173,7 @@ nonisolated struct EpubBook: Sendable {
         for (index, path) in order.enumerated() {
             let title = titles[path]
                 ?? Self.fallbackTitle(path: path, zip: zip, bookTitle: title, previous: chapters.last?.title, index: index)
-            chapters.append(Chapter(entry: path, title: title))
+            chapters.append(Chapter(entry: path, title: title, length: zip.entry(path)?.size ?? 0))
         }
         outline = Outline(title: title.isEmpty ? Outline.untitled : title, authors: names,
                           language: language, chapters: chapters, toc: toc, cover: cover)

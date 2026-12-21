@@ -135,6 +135,8 @@ nonisolated struct RenderPayload: Encodable, Sendable {
     var repairs: Bool
     var position: ReaderPosition?
     var atEnd: Bool
+    /// How far through to open it, 0...1 (from the slider).
+    var progress: Double? = nil
     var fragment: String?
     var annotations: [AnnotationDTO]
     var next: Next?

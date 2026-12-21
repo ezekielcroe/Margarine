@@ -13,7 +13,7 @@ struct BackEntry: Equatable {
 @Observable
 final class FolderSession {
     let folder: LibraryFolder
-    private(set) var tree: FolderTree?
+    private(set) var tree: FolderTree? { didSet { spans = [:]; folderSpan = nil } }
     var currentPath: String?
     var backStack: [BackEntry] = []
     var errorMessage: String?
@@ -24,6 +24,9 @@ final class FolderSession {
     /// Each Markdown file's headings, for the Contents panel. Filled by `loadHeadings()`.
     private(set) var headings: [String: [MarkdownOutline.Heading]] = [:]
     @ObservationIgnored private var headingsLoaded = false
+
+    @ObservationIgnored private var spans: [String?: ReadingSpan] = [:]
+    @ObservationIgnored private var folderSpan: ReadingSpan?
 
     @ObservationIgnored private(set) var rootURL: URL?
     @ObservationIgnored private var isAccessing = false
@@ -150,10 +153,25 @@ final class FolderSession {
         return .init(title: book.isEmpty ? folder.displayTitle : title(for: book), last: last)
     }
 
-    /// How far through the folder a place is: each document is one step, wherever its pages end.
+    /// What the reader's slider runs along: the whole book for a chapter, else the folder's Markdown
+    /// files. In a very large folder that would skip documents at a touch, so there it is the open
+    /// document alone.
+    func span(of path: String) -> ReadingSpan {
+        let book = bookPath(of: path)
+        if let known = spans[book] { return known }
+        let lengths = tree?.lengths ?? [:]
+        let paths = documents.filter { bookPath(of: $0) == book }
+        if book == nil, paths.count > 200 { return ReadingSpan(paths: [path], lengths: lengths) }
+        let span = ReadingSpan(paths: paths, lengths: lengths)
+        spans[book] = span
+        return span
+    }
+
+    /// How far through the whole Library entry a place is, books and all, for the shelf.
     func overallProgress(at path: String, progress: Double) -> Double? {
-        guard let index = documents.firstIndex(of: path) else { return nil }
-        return (Double(index) + min(max(progress, 0), 1)) / Double(documents.count)
+        let span = folderSpan ?? ReadingSpan(paths: documents, lengths: tree?.lengths ?? [:])
+        folderSpan = span
+        return span.overall(at: path, progress: progress)
     }
 
     /// A book still in iCloud, listed as one document.

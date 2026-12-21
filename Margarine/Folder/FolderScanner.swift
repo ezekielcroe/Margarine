@@ -21,6 +21,8 @@ nonisolated struct FolderTree: Sendable {
     var hasObsidian: Bool
     /// Titles that aren't file names, by path: books and their chapters.
     var titles: [String: String] = [:]
+    /// Each document's size in bytes, for how much of the whole it is (see `ReadingSpan`).
+    var lengths: [String: Int] = [:]
     /// Books still in iCloud, listed as one document each until they are downloaded.
     var unopenedBooks: Set<String> = []
     /// The Library entry is an EPUB book, not a folder.
@@ -70,6 +72,7 @@ nonisolated enum FolderScanner {
         var documents: [String] = []
         var assets: [String] = []
         var titles: [String: String] = [:]
+        var lengths: [String: Int] = [:]
         var unopened: Set<String> = []
         var books: [String: EpubBook.Outline] = [:]
 
@@ -87,6 +90,7 @@ nonisolated enum FolderScanner {
                     let chapterPath = path + "/" + chapter.entry
                     documents.append(chapterPath)
                     titles[chapterPath] = chapter.title
+                    lengths[chapterPath] = chapter.length
                     return DocNode(id: chapterPath, name: (chapter.entry as NSString).lastPathComponent, isFolder: false, label: chapter.title)
                 }
                 return DocNode(id: path, name: name, isFolder: true, children: chapters, label: outline.title)
@@ -102,7 +106,7 @@ nonisolated enum FolderScanner {
         func walk(_ url: URL, rel: String, depth: Int) -> [DocNode] {
             guard depth < 16, documents.count < maxDocuments,
                   let items = try? fm.contentsOfDirectory(
-                      at: url, includingPropertiesForKeys: [.isDirectoryKey],
+                      at: url, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
                       options: [.skipsHiddenFiles, .skipsPackageDescendants])
             else { return [] }
 
@@ -125,6 +129,7 @@ nonisolated enum FolderScanner {
                     }
                 } else if isMarkdown(name) {
                     documents.append(path)
+                    lengths[path] = (try? item.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
                     nodes.append(DocNode(id: path, name: name, isFolder: false, children: nil))
                 } else if isBook(name) {
                     nodes.append(book(item, path: path))
@@ -138,7 +143,7 @@ nonisolated enum FolderScanner {
         let nodes = walk(root, rel: "", depth: 0)
         let hasObsidian = fm.fileExists(atPath: root.appending(path: ".obsidian").path(percentEncoded: false))
         return FolderTree(nodes: nodes, documents: documents, assets: assets, hasObsidian: hasObsidian,
-                          titles: titles, unopenedBooks: unopened,
+                          titles: titles, lengths: lengths, unopenedBooks: unopened,
                           contents: Contents.build(nodes: nodes, books: books, isBook: false))
     }
 
@@ -156,7 +161,9 @@ nonisolated enum FolderScanner {
             return DocNode(id: chapter.entry, name: (chapter.entry as NSString).lastPathComponent, isFolder: false, label: chapter.title)
         }
         return FolderTree(nodes: nodes, documents: outline.chapters.map(\.entry), assets: [], hasObsidian: false,
-                          titles: titles, isBook: true,
+                          titles: titles,
+                          lengths: Dictionary(outline.chapters.map { ($0.entry, $0.length) }, uniquingKeysWith: { a, _ in a }),
+                          isBook: true,
                           contents: Contents.build(nodes: nodes, books: ["": outline], isBook: true),
                           byline: outline.authors.isEmpty ? nil : ListFormatter.localizedString(byJoining: outline.authors))
     }

@@ -229,6 +229,7 @@
     const painted = paintAnnotations();
     if (p.fragment) goToFragment(p.fragment, false);
     else if (p.atEnd) goToEnd();
+    else if (typeof p.progress === 'number') goToProgress(p.progress);
     else if (p.position && p.position.line >= 0) restorePosition(p.position);
     else goToStart();
     post('rendered', {
@@ -810,6 +811,14 @@
       goToPage(rects.length ? pageOfX(rects[rects.length - 1].left) : S.pageCount - 1, false, true);
     }
     else window.scrollTo(0, document.documentElement.scrollHeight);
+    settlePosition();
+  }
+
+  /** How far through the document, 0...1: the slider's places. Undoes `progress()`. */
+  function goToProgress(f) {
+    f = Math.max(0, Math.min(1, f));
+    if (paged()) goToPage(Math.round(f * (S.pageCount - 1)), false, true);
+    else window.scrollTo(0, f * (document.documentElement.scrollHeight - window.innerHeight));
     settlePosition();
   }
 
@@ -2332,6 +2341,7 @@
     goToStart: () => crossFade(() => goToStart()),
     goToFragment: (id) => crossFade(() => goToFragment(id)),
     goToAnnotation: (id) => crossFade(() => goToAnnotation(id)),
+    goToProgress: (f) => crossFade(() => goToProgress(f)),
     goToPosition: (p) => crossFade(() => restorePosition(p)),
     turnPage,
     showFragment,
