@@ -227,6 +227,7 @@ struct ContentsList: View {
                             .accessibilityLabel("Read")
                     }
                 }
+                .padding(.trailing, canExpand ? 0 : 10) // lines ticks up with the arrows
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

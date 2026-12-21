@@ -28,6 +28,7 @@ runFolderTests()
 runEpubTests()
 runContentsTests()
 runReadingSpanTests()
+runReadingClockTests()
 runSettingsTests()
 
 print(failures == 0 ? "swift: all passed" : "swift: \(failures) failed")

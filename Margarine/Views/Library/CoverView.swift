@@ -37,7 +37,7 @@ private struct CoverBinding: View {
 }
 
 /// A cloth-bound cover: the title in the reading font, on a colour that always goes with the name.
-private struct DrawnCover: View {
+struct DrawnCover: View {
     @Environment(SettingsStore.self) private var store
     let title: String
     let author: String?

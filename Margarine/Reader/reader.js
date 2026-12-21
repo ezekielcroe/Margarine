@@ -94,6 +94,15 @@
     }
   }
 
+  /** Tells Swift a curl is under way, so the header and footer it draws over the page step aside. Sent
+   *  at once: a turn being dragged holds other messages back. */
+  let turning = false;
+  function signalTurn(on) {
+    if (on === turning) return;
+    turning = on;
+    try { window.webkit.messageHandlers.margarine.postMessage({ type: 'turning', on }); } catch (e) { /* no app */ }
+  }
+
   window.onerror = (message, source, line) => post('log', { message: `${message} @${line}` });
 
   // --------------------------------------------------------------- settings
@@ -490,47 +499,28 @@
     if (lead && lead.matches('p')) lead.classList.add('mg-opener-lead');
   }
 
-  /** Paged mode: a last page saying the document has ended, with the next one a tap away. A book's
-   *  chapters run on into each other, so a book has one only after its last; Markdown documents
-   *  have one unless the reader turned them off. */
+  /** This document ends its book, or the folder: going on past it brings Swift's closing screen. */
+  function finishes() { return S.book ? S.book.last : !S.next; }
+
+  /** Paged mode: a last page after a Markdown document, with the next one a tap away, unless the
+   *  reader turned them off. A book's chapters run on into each other and have none. */
   function updateEndPage() {
     const old = content.querySelector('.mg-endpage');
     if (old) old.remove();
-    if (!paged() || !S.path) return;
-    if (S.book ? !S.book.last : S.settings.endPages === false) return;
-    const page = document.createElement('div');
-    page.className = 'mg-endpage';
-    const title = document.createElement('p');
-    title.className = 'mg-endpage-title';
-    const name = S.book ? S.book.title : S.title;
-    title.textContent = name ? `End of “${name}”` : 'End of document';
-    page.append(title);
-    if (S.next) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'mg-endpage-next';
-      const label = document.createElement('span');
-      label.className = 'mg-endpage-label';
-      label.textContent = 'Read next';
-      const doc = document.createElement('span');
-      doc.className = 'mg-endpage-doc';
-      doc.textContent = S.next.title;
-      button.append(label, doc);
-      page.append(button);
-    } else if (!S.book) { // a book's title line already says it has ended
-      const note = document.createElement('p');
-      note.className = 'mg-endpage-note';
-      note.textContent = 'That’s the last document in this folder.';
-      page.append(note);
-    }
+    if (!paged() || !S.path || S.book || !S.next || S.settings.endPages === false) return;
+    const page = el('div', 'mg-endpage');
+    page.append(el('p', 'mg-endpage-title', S.title ? `End of “${S.title}”` : 'End of document'));
+    const button = el('button', 'mg-endpage-next');
+    button.type = 'button';
+    button.append(el('span', 'mg-endpage-label', 'Read next'), el('span', 'mg-endpage-doc', S.next.title));
+    page.append(button);
     content.insertBefore(page, document.getElementById('mg-end'));
   }
 
   function updateEndcard() {
-    if (S.next && S.settings.mode === 'scroll') {
-      endcard.hidden = false;
-      endcard.dataset.label = S.next.title;
-    } else endcard.hidden = true;
+    endcard.hidden = S.settings.mode !== 'scroll' || !S.path;
+    endcard.dataset.label = finishes() ? 'Finish' : `Read next  ›  ${S.next.title}`;
+    endcard.setAttribute('aria-label', finishes() ? 'Finish' : `Read next: ${S.next.title}`);
   }
 
   // ----------------------------------------------------------------- layout
@@ -585,7 +575,7 @@
         right += extra;
       }
       // Pages start below (and end above) a camera cut-out, so text can run full width beside it.
-      const top = Math.max(inset.top + 30, inset.cutoutTop + 10);
+      const top = Math.max(inset.top + 38, inset.cutoutTop + 10);
       const bottom = Math.max(inset.bottom + 40, inset.cutoutBottom + 10);
       const height = H - top - bottom;
       Object.assign(content.style, {
@@ -848,6 +838,13 @@
     return max > 0 ? Math.min(window.scrollY / max, 1) : 1;
   }
 
+  /** A chapter's opening page and an end page say where they are themselves: no running header. */
+  function barePage() {
+    if (!paged() || S.page === 0) return true;
+    const end = content.querySelector('.mg-endpage');
+    return !!end && pageOfX(end.getBoundingClientRect().left) === S.page;
+  }
+
   function reportPosition(force, byUser) {
     if (!S.position) return;
     const body = {
@@ -859,6 +856,7 @@
       paged: paged(),
       marks: visibleMarks(),
       address: addressOf(S.position),
+      bare: barePage(),
     };
     updateRibbon(body.marks.length > 0);
     const key = JSON.stringify(body);
@@ -928,6 +926,7 @@
   }
 
   function neighbour(dir) {
+    if (dir > 0 && finishes()) return null;
     return S.neighbours ? (dir > 0 ? S.neighbours.next : S.neighbours.prev) || null : null;
   }
 
@@ -1177,6 +1176,7 @@
   *  of that spread, mirrored about the spine and then across the fold, lies on the flap, and lands
   *  exactly on the left page when the turn is done. */
   function startCurl(leaving, dir, y) {
+    signalTurn(true);
     const W = window.innerWidth;
     const H = window.innerHeight;
     const spread = S.columns > 1;
@@ -1408,6 +1408,7 @@
 
   /** The turn is over: its layers go, and the copy of the old page with its highlights. */
   function releaseLayers(turn) {
+    signalTurn(false);
     for (const el of curlLayers) {
       el.hidden = true;
       el.style.clipPath = '';
@@ -2216,7 +2217,15 @@
       : target.matches('img') ? 'image' : 'math';
     const clone = target.cloneNode(true);
     clone.classList.remove('mg-collapsed');
-    post('expand', { kind, html: clone.outerHTML, line: Number(target.dataset.line || lineOfNode(target)) });
+    // Where it is on screen, for the viewer to grow out of.
+    const r = target.getBoundingClientRect();
+    const x = Math.max(0, r.left);
+    const y = Math.max(0, r.top);
+    post('expand', {
+      kind, html: clone.outerHTML, line: Number(target.dataset.line || lineOfNode(target)),
+      x, y, width: Math.min(window.innerWidth, r.right) - x, height: Math.min(window.innerHeight, r.bottom) - y,
+      screen: window.innerWidth,
+    });
   }
 
   // -------------------------------------------------------- footnote popover

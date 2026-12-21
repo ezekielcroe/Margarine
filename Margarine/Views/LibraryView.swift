@@ -20,9 +20,9 @@ struct LibraryView: View {
     @Namespace private var zoom
     @State private var openedFrom: CoverPlace = .shelf
 
-    /// The folder read last, for the card at the top.
+    /// The folder read last, for the card at the top. One read to its end is left to the shelf.
     private var current: LibraryFolder? {
-        folders.filter { $0.lastDocumentPath != nil }.max { ($0.lastOpenedAt ?? .distantPast) < ($1.lastOpenedAt ?? .distantPast) }
+        folders.filter { $0.lastDocumentPath != nil && !$0.isFinished }.max { ($0.lastOpenedAt ?? .distantPast) < ($1.lastOpenedAt ?? .distantPast) }
     }
 
     var body: some View {

@@ -91,6 +91,10 @@ struct ExpandedBlock: Identifiable {
     let id = UUID()
     var kind: String
     var html: String
+    /// Where it is on the page, for the viewer to grow out of.
+    var frame: CGRect = .zero
+    /// The width of the page it came from.
+    var pageWidth: CGFloat = 0
 }
 
 enum ReaderEvent {
@@ -190,6 +194,10 @@ final class ReaderController: NSObject {
     var pageCount = 1
     var progress = 0.0
     var isPaged = false
+    /// A page is being turned: what lies over the page (its header and footer) steps aside.
+    var isTurning = false
+    /// This page carries no running header: a chapter's opening page, or an end page.
+    var isBarePage = true
     var selectionActive = false
     var lastPosition: ReaderPosition?
     /// The reading position as an address ("Heading · ¶12"), with words left.
@@ -247,6 +255,15 @@ final class ReaderController: NSObject {
         }
     }
 
+    /// A picture of part of the page as it is on screen.
+    func snapshot(of rect: CGRect) async -> UIImage? {
+        guard isReady, let webView else { return nil }
+        let configuration = WKSnapshotConfiguration()
+        configuration.rect = rect
+        configuration.afterScreenUpdates = false
+        return try? await webView.takeSnapshot(configuration: configuration)
+    }
+
     func captureSelection() async -> SelectionAnchor? {
         await captureAnchor("margarine.captureSelection()")
     }
@@ -283,11 +300,15 @@ final class ReaderController: NSObject {
             page = dict["page"] as? Int ?? 0
             pageCount = dict["pageCount"] as? Int ?? 1
             isPaged = dict["paged"] as? Bool ?? false
+            let bare = dict["bare"] as? Bool ?? true
+            if bare != isBarePage { isBarePage = bare }
             let marks = (dict["marks"] as? [String] ?? []).compactMap(UUID.init(uuidString:))
             if marks != visibleBookmarks { visibleBookmarks = marks }
             let address = (dict["address"] as? [String: Any]).flatMap { decode(ReaderAddress.self, $0) }
             if address != self.address { self.address = address }
             onEvent?(.position(position, progress: progress, byUser: dict["user"] as? Bool ?? false))
+        case "turning":
+            isTurning = dict["on"] as? Bool ?? false
         case "layout":
             if let chars = dict["fit"] as? Int {
                 lineFit = LineFit(characters: chars, columns: dict["columns"] as? Int ?? 1,
@@ -327,7 +348,10 @@ final class ReaderController: NSObject {
             onEvent?(.annotationsPainted(unattached: ids, paras: Self.paras(dict["paras"])))
         case "expand":
             if let html = dict["html"] as? String {
-                onEvent?(.expand(ExpandedBlock(kind: dict["kind"] as? String ?? "table", html: html)))
+                func number(_ key: String) -> Double { dict[key] as? Double ?? 0 }
+                let frame = CGRect(x: number("x"), y: number("y"), width: max(1, number("width")), height: max(1, number("height")))
+                onEvent?(.expand(ExpandedBlock(kind: dict["kind"] as? String ?? "table", html: html,
+                                               frame: frame, pageWidth: number("screen"))))
             }
         case "copy":
             onEvent?(.copy(dict["text"] as? String ?? ""))

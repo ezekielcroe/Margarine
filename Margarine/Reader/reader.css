@@ -150,6 +150,8 @@ body {
 :root[data-justify='1']:not([data-ragged='1']) #content p,
 :root[data-justify='1']:not([data-ragged='1']) #content li {
   text-align: justify;
+  /* `pretty` moves words down that would have fitted, and justifying then stretches the gaps. */
+  text-wrap: wrap;
   hyphens: auto;
   -webkit-hyphens: auto;
   hyphenate-limit-chars: 6 3 3;
@@ -223,7 +225,7 @@ body {
 }
 #endcard[hidden] { display: none; }
 #endcard::before {
-  content: 'Read next  ›  ' attr(data-label);
+  content: attr(data-label);
   display: block;
   padding: 18px 20px;
   border-radius: 14px;
@@ -325,6 +327,19 @@ body {
 }
 :root[data-mode='fragment'] pre.mg-code { overflow: visible; }
 :root[data-mode='fragment'] img { max-width: none; width: 100%; }
+/* A picture is shown whole, in the middle of the screen; pinch to look closer. */
+:root[data-mode='fragment'][data-kind='image'] #content {
+  width: 100%;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+:root[data-mode='fragment'][data-kind='image'] #content > * { margin-top: 0; margin-bottom: 0; }
+:root[data-mode='fragment'][data-kind='image'] img {
+  max-height: calc(100vh - var(--sat) - var(--sab) - 88px);
+  object-fit: contain;
+}
 
 /* Fit to width: the block keeps to the screen. Cells wrap between words and code lines wrap; what
    still can't fit is scaled down by fitFragment in reader.js. */
@@ -541,7 +556,6 @@ details.mg-callout > summary { cursor: pointer; padding-bottom: 0.5em; }
   font-family: -apple-system, system-ui, sans-serif;
 }
 .mg-endpage-title { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.4; }
-.mg-endpage-note { margin: 0; color: var(--muted); font-size: 14px; }
 .mg-endpage-next {
   display: flex;
   flex-direction: column;
@@ -748,6 +762,8 @@ details.mg-callout > summary { cursor: pointer; padding-bottom: 0.5em; }
 :root[data-mode='paged'] #content > .mg-opener { margin-top: calc(var(--col-h) * 0.14); }
 :root[data-mode='scroll'] #content > .mg-opener { margin-top: 1.6em; }
 #content > .mg-opener { margin-bottom: 1.1em; }
+/* It opens the chapter, so it starts flush even after a picture. */
+:root[data-indent='1'] #content > p.mg-opener-lead { text-indent: 0; }
 #content > .mg-opener-lead::first-line {
   font-variant-caps: small-caps;
   letter-spacing: 0.03em;

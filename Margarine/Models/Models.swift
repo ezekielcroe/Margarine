@@ -29,6 +29,9 @@ final class LibraryFolder {
         self.isSample = isSample
     }
 
+    /// Read to its end.
+    var isFinished: Bool { (progress ?? 0) >= 0.995 }
+
     /// What to call it on screen.
     var displayTitle: String { bookTitle ?? name }
 }
@@ -45,6 +48,8 @@ final class DocumentState {
     var frac: Double = 0
     var progress: Double = 0
     var finished: Bool = false
+    /// Time spent reading it (see `ReadingClock`).
+    var secondsRead: Double = 0
     var lastOpenedAt: Date?
     var flavourOverride: String?
     var repairsEnabled: Bool = true

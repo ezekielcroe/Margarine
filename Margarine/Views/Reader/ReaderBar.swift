@@ -68,6 +68,8 @@ struct ReaderBar: View {
         .padding(.top, 2)
         .tint(.primary)
         .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        // A tick for each chapter the thumb passes.
+        .sensoryFeedback(.selection, trigger: held.map(titleAt)) { old, new in old != nil && new != nil }
         .onChange(of: position) { _, _ in if !isDragging { held = nil } }
     }
 

@@ -14,9 +14,11 @@ struct ReaderWebView: UIViewRepresentable {
     var annotates: Bool = true
 
     func makeUIView(context: Context) -> MargarineWebView {
-        // The main reader takes the page loaded ahead of time, if there is one (see ReaderPagePool).
-        if immersive, let spare = ReaderPagePool.shared.take() {
+        // Takes the page loaded ahead of time, if there is one (see ReaderPagePool).
+        if let spare = ReaderPagePool.shared.take() {
+            spare.schemeHandler.folderRoot = controller.schemeHandler.folderRoot
             controller.schemeHandler = spare.schemeHandler
+            spare.webView.immersive = immersive
             spare.webView.controller = controller
             spare.webView.annotates = annotates
             spare.webView.barHidden = barHidden

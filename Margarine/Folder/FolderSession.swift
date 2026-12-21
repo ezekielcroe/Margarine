@@ -25,7 +25,7 @@ final class FolderSession {
     private(set) var headings: [String: [MarkdownOutline.Heading]] = [:]
     @ObservationIgnored private var headingsLoaded = false
 
-    @ObservationIgnored private var spans: [String?: ReadingSpan] = [:]
+    @ObservationIgnored private var spans: [String: ReadingSpan] = [:]
     @ObservationIgnored private var folderSpan: ReadingSpan?
 
     @ObservationIgnored private(set) var rootURL: URL?
@@ -128,7 +128,7 @@ final class FolderSession {
     }
 
     func title(for path: String) -> String {
-        tree?.titles[path] ?? FolderScanner.title(forFileName: (path as NSString).lastPathComponent)
+        tree?.titles[path] ?? Contents.displayName(FolderScanner.title(forFileName: (path as NSString).lastPathComponent))
     }
 
     /// The Library entry is a book on its own, or `path` is a chapter of a book in the folder:
@@ -153,25 +153,29 @@ final class FolderSession {
         return .init(title: book.isEmpty ? folder.displayTitle : title(for: book), last: last)
     }
 
-    /// What the reader's slider runs along: the whole book for a chapter, else the folder's Markdown
-    /// files. In a very large folder that would skip documents at a touch, so there it is the open
-    /// document alone.
+    /// What the reader's slider runs along: the book, for a chapter; else everything in the folder, in
+    /// reading order, so it agrees with the shelf. In a very large folder a touch would skip many
+    /// documents, so there it is the open document alone.
     func span(of path: String) -> ReadingSpan {
-        let book = bookPath(of: path)
+        guard let book = bookPath(of: path) else {
+            return documents.count > 200 ? ReadingSpan(paths: [path], lengths: [:]) : wholeSpan
+        }
         if let known = spans[book] { return known }
-        let lengths = tree?.lengths ?? [:]
-        let paths = documents.filter { bookPath(of: $0) == book }
-        if book == nil, paths.count > 200 { return ReadingSpan(paths: [path], lengths: lengths) }
-        let span = ReadingSpan(paths: paths, lengths: lengths)
+        let span = ReadingSpan(paths: documents.filter { bookPath(of: $0) == book }, lengths: tree?.lengths ?? [:])
         spans[book] = span
+        return span
+    }
+
+    private var wholeSpan: ReadingSpan {
+        if let folderSpan { return folderSpan }
+        let span = ReadingSpan(paths: documents, lengths: tree?.lengths ?? [:])
+        folderSpan = span
         return span
     }
 
     /// How far through the whole Library entry a place is, books and all, for the shelf.
     func overallProgress(at path: String, progress: Double) -> Double? {
-        let span = folderSpan ?? ReadingSpan(paths: documents, lengths: tree?.lengths ?? [:])
-        folderSpan = span
-        return span.overall(at: path, progress: progress)
+        wholeSpan.overall(at: path, progress: progress)
     }
 
     /// A book still in iCloud, listed as one document.

@@ -133,13 +133,13 @@ private struct RemoveButton: View {
 private extension LibraryFolder {
     /// The document it was left at, by the title the reader showed.
     var shelfPlace: String? {
-        lastDocumentPath.map { lastDocumentTitle ?? FolderScanner.title(forFileName: ($0 as NSString).lastPathComponent) }
+        lastDocumentPath.map { lastDocumentTitle ?? Contents.displayName(FolderScanner.title(forFileName: ($0 as NSString).lastPathComponent)) }
     }
 
     var shelfStatus: String {
         guard lastDocumentPath != nil else { return isSample ? "A short tour" : "Not started" }
         guard let progress else { return "Started" }
-        if progress >= 0.995 { return "Finished" }
+        if isFinished { return "Finished" }
         return progress < 0.01 ? "Just started" : "\(progress.formatted(.percent.precision(.fractionLength(0)))) read"
     }
 }

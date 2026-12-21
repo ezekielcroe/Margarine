@@ -26,6 +26,7 @@ xcrun swiftc -swift-version 6 -o "$build/tests" \
   "$app/Folder/ReadingSpan.swift" \
   "$app/Folder/EpubMarkdown.swift" \
   "$app/Models/LenientDecoding.swift" \
+  "$app/Models/ReadingClock.swift" \
   Tests/swift/*.swift
 "$build/tests" || result=1
 
