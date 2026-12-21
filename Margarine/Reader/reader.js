@@ -45,6 +45,7 @@
     leaves: [],
     text: null,
     next: null,
+    book: null, // the book the open document is a chapter of: { title, last }
     // The documents either side, sent ahead by Swift (setNeighbours): { forPath, next, prev }.
     neighbours: null,
     // Messages for Swift held back during a drag into a neighbour document (see beginAdvance).
@@ -57,6 +58,7 @@
     relayoutTimer: 0,
     holdPosition: false,
     suppressClick: false,
+    cut: false, // set while a jump happens under a cross-fade (see crossFade)
     edgeTaps: [], // recent taps that turned the page from its edges (see the dblclick listener)
     selectionWasActive: false,
     fragmentMode: false,
@@ -193,6 +195,7 @@
   function render(p) {
     S.path = p.path;
     S.next = p.next || null;
+    S.book = p.book || null;
     S.neighbours = null;
     S.payload = p;
     S.annotations = p.annotations || [];
@@ -213,6 +216,7 @@
     applyDocumentLanguage();
     fitListMarkers();
     buildTitleBlock();
+    markOpener();
     numberParagraphs();
     const h1 = (res.headings || []).find((h) => h.level === 1);
     S.title = res.title || (h1 && h1.text) || fileTitle(p.path);
@@ -462,6 +466,7 @@
     S.metaPrefs = { show: p.show !== false, visibility: p.visibility || {} };
     if (!S.path) return;
     buildTitleBlock();
+    markOpener();
     S.text = null;
     relayout();
   }
@@ -470,16 +475,34 @@
     return String(path || '').split('/').pop().replace(/\.(md|markdown|mdown|mkd)$/i, '');
   }
 
-  /** Paged mode: a last page saying the document has ended, with the next one a tap away. */
+  /** A document that starts with its heading opens like a chapter in a printed book: the heading
+   *  set lower on the page, the first line of text after it in small caps (reader.css). Not under a
+   *  title block, which is its own opening. */
+  function markOpener() {
+    for (const el of content.querySelectorAll('.mg-opener, .mg-opener-lead')) el.classList.remove('mg-opener', 'mg-opener-lead');
+    const first = content.firstElementChild;
+    if (!first || !first.matches('h1, h2')) return;
+    first.classList.add('mg-opener');
+    let lead = first.nextElementSibling;
+    // A picture under the heading belongs to the opening: the text starts after it.
+    while (lead && lead.querySelector('img') && !lead.textContent.trim()) lead = lead.nextElementSibling;
+    if (lead && lead.matches('p')) lead.classList.add('mg-opener-lead');
+  }
+
+  /** Paged mode: a last page saying the document has ended, with the next one a tap away. A book's
+   *  chapters run on into each other, so a book has one only after its last; Markdown documents
+   *  have one unless the reader turned them off. */
   function updateEndPage() {
     const old = content.querySelector('.mg-endpage');
     if (old) old.remove();
     if (!paged() || !S.path) return;
+    if (S.book ? !S.book.last : S.settings.endPages === false) return;
     const page = document.createElement('div');
     page.className = 'mg-endpage';
     const title = document.createElement('p');
     title.className = 'mg-endpage-title';
-    title.textContent = S.title ? `End of “${S.title}”` : 'End of document';
+    const name = S.book ? S.book.title : S.title;
+    title.textContent = name ? `End of “${name}”` : 'End of document';
     page.append(title);
     if (S.next) {
       const button = document.createElement('button');
@@ -493,7 +516,7 @@
       doc.textContent = S.next.title;
       button.append(label, doc);
       page.append(button);
-    } else {
+    } else if (!S.book) { // a book's title line already says it has ended
       const note = document.createElement('p');
       note.className = 'mg-endpage-note';
       note.textContent = 'That’s the last document in this folder.';
@@ -756,6 +779,7 @@
 
   function goToElement(el, animate) {
     if (!el) return;
+    animate = animate && !S.cut;
     if (paged()) {
       const r = el.getClientRects()[0] || el.getBoundingClientRect();
       goToPage(pageOfX(r.left), animate);
@@ -1322,6 +1346,44 @@
   function polygon(points) {
     if (points.length < 3) return 'polygon(0 0, 0 0, 0 0)';
     return `polygon(${points.map(([x, y]) => `${x.toFixed(1)}px ${y.toFixed(1)}px`).join(',')})`;
+  }
+
+  /** A jump to somewhere else (Contents, a highlight, a link, Back) fades from the page as it was:
+   *  `go` puts the new place on screen under a copy of the old one, which then fades away. With
+   *  Reduce Motion, or while a turn is being dragged, the page just changes. */
+  function crossFade(go) {
+    if (!S.path || reduceMotion.matches || S.deferred || S.busy) return go();
+    if (S.anim) S.anim.finishNow();
+    const cover = coverScreen();
+    S.cut = true; // the fade is the movement: jumps under it go straight there
+    let out;
+    try { out = go(); } finally { S.cut = false; }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      cover.el.style.transition = 'opacity 220ms ease-out';
+      cover.el.style.opacity = '0';
+      setTimeout(() => { cover.el.remove(); unpaintRanges(cover.ranges); }, 260);
+    }));
+    return out;
+  }
+
+  /** The screen as it is, on paper, fixed over everything: a copy of #content where it is drawn. */
+  function coverScreen() {
+    const cover = document.createElement('div');
+    cover.className = 'mg-cover';
+    cover.setAttribute('aria-hidden', 'true');
+    const rect = content.getBoundingClientRect();
+    const layer = copyLayer(content, contentRanges());
+    if (!paged()) {
+      // In scroll mode #content sits in the page's flow: the copy is pinned where it shows now.
+      Object.assign(layer.el.style, {
+        position: 'absolute', left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px',
+        margin: '0', boxSizing: 'border-box', transform: 'none',
+      });
+    }
+    cover.append(layer.el);
+    document.body.append(cover);
+    paintRanges(layer.ranges);
+    return { el: cover, ranges: layer.ranges };
   }
 
   /** A fade: the copy of the page being left, on paper, over the page coming; finishTurn fades both. */
@@ -2026,14 +2088,16 @@
   }
 
   function goToAnnotation(id) {
+    const animate = !S.cut;
+    const behavior = animate ? scrollBehavior() : 'auto';
     const mark = S.marks.get(id);
     if (mark) {
       const rect = firstRect(mark.range);
       if (!rect) return;
-      if (paged()) goToPage(pageOfX(rect.left), true);
+      if (paged()) goToPage(pageOfX(rect.left), animate);
       else {
-        window.scrollTo({ top: window.scrollY + rect.top - readerTop() - 4, behavior: scrollBehavior() });
-        setTimeout(updatePosition, 400);
+        window.scrollTo({ top: window.scrollY + rect.top - readerTop() - 4, behavior });
+        setTimeout(updatePosition, animate ? 400 : 0);
       }
       return;
     }
@@ -2041,9 +2105,9 @@
     if (!r) return;
     const rect = r.getClientRects()[0];
     if (!rect) return;
-    if (paged()) goToPage(pageOfX(rect.left), true);
-    else window.scrollTo({ top: window.scrollY + rect.top - window.innerHeight * 0.3, behavior: scrollBehavior() });
-    setTimeout(updatePosition, 400);
+    if (paged()) goToPage(pageOfX(rect.left), animate);
+    else window.scrollTo({ top: window.scrollY + rect.top - window.innerHeight * 0.3, behavior });
+    setTimeout(updatePosition, animate ? 400 : 0);
   }
 
   // ------------------------------------------------------------------- taps
@@ -2133,7 +2197,7 @@
 
   endcard.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (!advance(1)) post('edge', { dir: 'next' });
+    if (!crossFade(() => advance(1))) post('edge', { dir: 'next' });
   });
 
   function expand(el) {
@@ -2252,7 +2316,7 @@
     setFolder,
     setNeighbours,
     setInsets,
-    render,
+    render: (p) => crossFade(() => render(p)),
     applySettings,
     setAnnotations,
     captureSelection,
@@ -2264,11 +2328,11 @@
     findAt,
     findStep,
     clearFind,
-    goToLine,
-    goToStart,
-    goToFragment,
-    goToAnnotation,
-    goToPosition: (p) => restorePosition(p),
+    goToLine: (line) => crossFade(() => goToLine(line)),
+    goToStart: () => crossFade(() => goToStart()),
+    goToFragment: (id) => crossFade(() => goToFragment(id)),
+    goToAnnotation: (id) => crossFade(() => goToAnnotation(id)),
+    goToPosition: (p) => crossFade(() => restorePosition(p)),
     turnPage,
     showFragment,
     setFit,

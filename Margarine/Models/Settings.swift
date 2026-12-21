@@ -94,6 +94,9 @@ struct ReaderSettings: Codable, Equatable {
     var mode: Mode = .scroll
     var spread: Bool = true
     var pageTurn: PageTurn = .curl
+    /// Page mode: a closing page after each Markdown document, with the next one a tap away. Books
+    /// have one only after their last chapter, whatever this says.
+    var endPages: Bool = true
     /// Paragraph numbers in the margin.
     var paragraphNumbers: Bool = false
     /// First-line indents instead of space between paragraphs.
@@ -123,7 +126,7 @@ struct ReaderSettings: Codable, Equatable {
         ReaderSettingsPayload(
             theme: resolvedTheme(scheme).rawValue, font: fontFace == nil ? font.rawValue : "user",
             size: effectiveSize(typeSize), lineHeight: lineHeight, measure: measure, justify: justify,
-            mode: mode.rawValue, spread: spread, pageTurn: pageTurn.rawValue, paragraphNumbers: paragraphNumbers, indents: indents,
+            mode: mode.rawValue, spread: spread, pageTurn: pageTurn.rawValue, endPages: endPages, paragraphNumbers: paragraphNumbers, indents: indents,
             contrast: contrast, lang: Locale.preferredLanguages.first ?? "en", fontFace: fontFace
         )
     }
@@ -139,6 +142,7 @@ nonisolated struct ReaderSettingsPayload: Encodable, Sendable {
     var mode: String
     var spread: Bool
     var pageTurn: String
+    var endPages: Bool
     var paragraphNumbers: Bool
     var indents: Bool
     /// Increase Contrast is on.

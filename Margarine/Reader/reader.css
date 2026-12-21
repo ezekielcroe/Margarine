@@ -730,3 +730,25 @@ details.mg-callout > summary { cursor: pointer; padding-bottom: 0.5em; }
       rgba(255, 255, 255, 0) 42%,
       rgba(0, 0, 0, 0.04) 100%);
 }
+
+/* ------------------------------------------------------- jumps and openers */
+
+/* A jump fades from the page as it was (reader.js crossFade): a copy of it on paper, over everything. */
+.mg-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  overflow: hidden;
+  background: var(--bg);
+  pointer-events: none;
+}
+
+/* A chapter opening, as in a printed book: the heading lower on its page, the first line of the text
+   after it in small caps. */
+:root[data-mode='paged'] #content > .mg-opener { margin-top: calc(var(--col-h) * 0.14); }
+:root[data-mode='scroll'] #content > .mg-opener { margin-top: 1.6em; }
+#content > .mg-opener { margin-bottom: 1.1em; }
+#content > .mg-opener-lead::first-line {
+  font-variant-caps: small-caps;
+  letter-spacing: 0.03em;
+}

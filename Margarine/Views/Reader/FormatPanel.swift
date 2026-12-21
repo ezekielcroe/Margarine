@@ -106,6 +106,7 @@ private struct ReadingLayoutRows: View {
                     ForEach(ReaderSettings.PageTurn.allCases) { Text($0.label).tag($0) }
                 }
                 Toggle("Two pages on wide screens", isOn: $store.settings.spread)
+                Toggle("End page after each document", isOn: $store.settings.endPages)
             }
             VStack(alignment: .leading) {
                 LabeledContent("Line spacing", value: String(format: "%.2f", store.settings.lineHeight))

@@ -992,7 +992,8 @@ struct FolderReaderView: View {
                 atEnd: atEnd,
                 fragment: fragment,
                 annotations: annotations.map(\.dto),
-                next: session.next(after: path).map { .init(title: session.title(for: $0)) }
+                next: session.next(after: path).map { .init(title: session.title(for: $0)) },
+                book: session.book(of: path)
             ))
             save()
         } catch {
@@ -1007,7 +1008,11 @@ struct FolderReaderView: View {
     private func becomeCurrent(_ path: String) -> DocumentState {
         let state = documentState(for: path)
         state.lastOpenedAt = .now
-        if folder.lastDocumentPath != path { folder.lastDocumentTitle = nil }
+        // For the Library's "Continue:" line, until the page reports a title of its own. A chapter's
+        // file name says nothing, so a book's chapters use the title from its contents.
+        if folder.lastDocumentPath != path || folder.lastDocumentTitle == nil {
+            folder.lastDocumentTitle = session.isInBook(path) ? session.title(for: path) : nil
+        }
         folder.lastDocumentPath = path
         folder.lastOpenedAt = .now
         docState = state
@@ -1045,7 +1050,8 @@ struct FolderReaderView: View {
                 atEnd: atEnd,
                 fragment: nil,
                 annotations: dtos,
-                next: session.next(after: path).map { .init(title: session.title(for: $0)) }
+                next: session.next(after: path).map { .init(title: session.title(for: $0)) },
+                book: session.book(of: path)
             )
         }
         let next = await neighbour(session.next(after: current), atEnd: false)
@@ -1077,7 +1083,8 @@ struct FolderReaderView: View {
     private func handle(_ event: ReaderEvent) {
         switch event {
         case .rendered(let info):
-            if folder.lastDocumentPath == session.currentPath, folder.lastDocumentTitle != info.title {
+            if let path = session.currentPath, folder.lastDocumentPath == path, folder.lastDocumentTitle != info.title,
+               info.title != nil || !session.isInBook(path) {
                 folder.lastDocumentTitle = info.title // for the Library's "Continue:" line
             }
             // Controls stay put until the reader turns a page, scrolls or taps: nothing
@@ -1103,7 +1110,9 @@ struct FolderReaderView: View {
                 docState.line = position.line
                 docState.frac = position.frac
                 docState.progress = progress
-                if progress >= 0.98 { docState.finished = true }
+                // Reading to the last page finishes a document; opening a short one, all of it on
+                // screen at once, doesn't (going on past its end does, below).
+                if byUser, progress >= 0.98 { docState.finished = true }
             }
             // Reading on (scrolling, turning a page) puts the controls away.
             if byUser, chromeVisible, sheet == nil, Date.now.timeIntervalSince(renderedAt) > 1.0 {
@@ -1119,8 +1128,10 @@ struct FolderReaderView: View {
         case .metaTapped:
             sheet = .info
         case .edge(let next):
+            if next { docState?.finished = true }
             goToAdjacent(next: next)
         case .advanced(let path, let next):
+            if next { docState?.finished = true } // the document being left
             adoptNeighbour(path, next: next)
         case .open(let path, let fragment):
             if path == session.currentPath {
@@ -1272,7 +1283,8 @@ struct FolderReaderView: View {
                 atEnd: atEnd,
                 fragment: fragment,
                 annotations: fetchAnnotations(for: path).map(\.dto),
-                next: session.next(after: path).map { .init(title: session.title(for: $0)) }
+                next: session.next(after: path).map { .init(title: session.title(for: $0)) },
+                book: session.book(of: path)
             ))
         } catch {
             guard thisOpen == pane.opens else { return }

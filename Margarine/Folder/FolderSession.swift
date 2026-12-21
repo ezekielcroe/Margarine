@@ -129,6 +129,22 @@ final class FolderSession {
         (tree?.isBook ?? false) || path.split(separator: "/").dropLast().contains { FolderScanner.isBook(String($0)) }
     }
 
+    /// The book `path` is a chapter of, as the book's own path in the folder: "" when the Library
+    /// entry is itself the book, nil for a Markdown document.
+    func bookPath(of path: String) -> String? {
+        if tree?.isBook == true { return "" }
+        let parts = path.split(separator: "/").map(String.init)
+        guard let i = parts.dropLast().lastIndex(where: { FolderScanner.isBook($0) }) else { return nil }
+        return parts[...i].joined(separator: "/")
+    }
+
+    /// What the reader page needs to know about the book a chapter belongs to (see `RenderPayload`).
+    func book(of path: String) -> RenderPayload.Book? {
+        guard let book = bookPath(of: path) else { return nil }
+        let last = next(after: path).map { bookPath(of: $0) != book } ?? true
+        return .init(title: book.isEmpty ? folder.name : title(for: book), last: last)
+    }
+
     /// A book still in iCloud, listed as one document.
     func isUnopenedBook(_ path: String) -> Bool {
         tree?.unopenedBooks.contains(path) ?? false

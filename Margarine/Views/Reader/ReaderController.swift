@@ -123,6 +123,12 @@ nonisolated struct FolderPayload: Encodable, Sendable {
 
 nonisolated struct RenderPayload: Encodable, Sendable {
     struct Next: Encodable, Sendable { var title: String }
+    /// The book a chapter belongs to: its title, and whether this is its last file (the only one
+    /// that ends with an end page).
+    struct Book: Encodable, Sendable {
+        var title: String
+        var last: Bool
+    }
     var path: String
     var markdown: String
     var flavour: String
@@ -132,6 +138,7 @@ nonisolated struct RenderPayload: Encodable, Sendable {
     var fragment: String?
     var annotations: [AnnotationDTO]
     var next: Next?
+    var book: Book?
 }
 
 /// The documents either side of the open one, ready to render the moment a page turn reaches them.
