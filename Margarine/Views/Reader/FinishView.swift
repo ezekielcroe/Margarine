@@ -70,7 +70,7 @@ struct FinishView: View {
     @ViewBuilder
     private var cover: some View {
         if finish.isWhole {
-            CoverView(folder: folder)
+            CoverView(source: folder.cover(), title: folder.displayTitle)
         } else {
             DrawnCover(title: finish.title, author: finish.author)
                 .clipShape(.rect(cornerRadius: 5))

@@ -10,17 +10,19 @@ struct LibraryView: View {
     private var folders: [LibraryFolder]
 
     @State private var importing = false
-    @State private var path: [LibraryFolder] = []
+    @State private var path: [ReaderTarget] = []
     @State private var pendingRemoval: LibraryFolder?
     @State private var failure: Failure?
     @State private var showSettings = false
     /// Set when the reader removes the welcome tour, so it stays removed until they ask for it again.
     @AppStorage("welcomeTourRemoved") private var tourRemoved = false
-    /// The cover a folder opens out of, and closes back into.
+    /// What on the shelves the reader opens out of, and closes back into.
     @Namespace private var zoom
-    @State private var openedFrom: CoverPlace = .shelf
+    /// Where the open reader has moved on to, once that isn't where it was opened from.
+    @State private var movedTo: (opening: UUID, place: ShelfPlace)?
+    @State private var scroll = ScrollPosition(edge: .top)
 
-    /// The folder read last, for the card at the top. One read to its end is left to the shelf.
+    /// The folder or book read last: it has the ribbon, and its shelf comes first. Not once it is finished.
     private var current: LibraryFolder? {
         folders.filter { $0.lastDocumentPath != nil && !$0.isFinished }.max { ($0.lastOpenedAt ?? .distantPast) < ($1.lastOpenedAt ?? .distantPast) }
     }
@@ -28,17 +30,33 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    if let current { ContinueCard(folder: current, zoom: zoom) { open(current, from: .card) } }
-                    ShelfGrid(folders: folders, zoom: zoom, onOpen: { open($0, from: .shelf) }, onRemove: { pendingRemoval = $0 })
+                let cloths = Cloth.assigned(to: folders.filter { !$0.isBook }.map { ($0.id, $0.name) })
+                VStack(alignment: .leading, spacing: 18) {
+                    ForEach(shelves) { shelf in
+                        switch shelf {
+                        case .folder(let folder):
+                            FolderShelf(folder: folder, cloth: cloths[folder.id] ?? .default, isCurrent: folder.id == current?.id, zoom: zoom,
+                                        onOpen: { open(folder, item: $0) }, onRemove: { pendingRemoval = folder })
+                        case .books(let books):
+                            BookShelf(books: books, currentID: books.first { $0.id == current?.id }?.id, zoom: zoom,
+                                      onOpen: { open($0) }, onRemove: { pendingRemoval = $0 })
+                        }
+                    }
                     if !folders.isEmpty {
                         Text("Margarine reads your files where they are and never changes them.")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(ShelfColor.quietInk)
+                            .padding(.horizontal, 6)
+                            .padding(.top, 8)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
+            }
+            .scrollPosition($scroll)
+            .background {
+                LinearGradient(colors: [ShelfColor.wallTop, ShelfColor.wallFoot], startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
             }
             .overlay {
                 if folders.isEmpty {
@@ -67,9 +85,9 @@ struct LibraryView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView(onShowTour: showTour).preferredColorScheme(store.effectiveScheme)
             }
-            .navigationDestination(for: LibraryFolder.self) { folder in
-                FolderReaderView(folder: folder)
-                    .navigationTransition(.zoom(sourceID: openedFrom.id(for: folder), in: zoom))
+            .navigationDestination(for: ReaderTarget.self) { target in
+                FolderReaderView(folder: target.folder, item: target.item)
+                    .navigationTransition(.zoom(sourceID: movedTo?.opening == target.opening ? movedTo?.place ?? target.place : target.place, in: zoom))
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.folder, .epub]) { result in
                 switch result {
@@ -107,6 +125,13 @@ struct LibraryView: View {
             }
         }
         .onChange(of: router.incoming) { _, _ in resolveIncomingLink() }
+        // Reading on moves the place the reader will close back into, and brings its shelf to the top.
+        .onChange(of: path.last.map { ReadingPlace(opening: $0.opening, document: $0.folder.lastDocumentPath) }) { old, new in
+            // Opening a reader changes this too, but then it is still where it was opened from.
+            guard let target = path.last, old?.opening == new?.opening else { return }
+            movedTo = (target.opening, place(in: target.folder))
+            scroll.scrollTo(edge: .top)
+        }
         .task {
             if !tourRemoved { _ = sampleFolder() }
             Annotation.retirePointNotes(in: context)
@@ -116,9 +141,28 @@ struct LibraryView: View {
         }
     }
 
-    private func open(_ folder: LibraryFolder, from place: CoverPlace) {
-        openedFrom = place
-        path = [folder]
+    /// The shelf being read from, the other folders in the order they were added, then the books.
+    private var shelves: [LibraryShelf] {
+        let books = folders.filter(\.isBook)
+        var shelves = folders.filter { !$0.isBook }.map(LibraryShelf.folder)
+        if !books.isEmpty { shelves.append(.books(books)) }
+        if let current, let index = shelves.firstIndex(where: { $0.holds(current) }) {
+            shelves.insert(shelves.remove(at: index), at: 0)
+        }
+        return shelves
+    }
+
+    /// Opens a folder where it was left, or at one of the items on its shelf.
+    private func open(_ folder: LibraryFolder, item: String? = nil) {
+        let place = item.map { ShelfPlace(folderID: folder.id, item: $0) } ?? place(in: folder)
+        path = [ReaderTarget(folder: folder, item: item, place: place)]
+    }
+
+    /// Where the folder was left, or its start, as something on its shelf.
+    private func place(in folder: LibraryFolder) -> ShelfPlace {
+        guard !folder.isBook, let list = ShelfStore.shared.lists[folder.id] else { return ShelfPlace(folderID: folder.id, item: nil) }
+        let item = folder.lastDocumentPath.flatMap(list.item(holding:)) ?? list.items.first { $0.kind != .divider }
+        return ShelfPlace(folderID: folder.id, item: item?.id)
     }
 
     /// Opens the folder a link points to; its reader then goes to the place. A folder removed and
@@ -137,7 +181,7 @@ struct LibraryView: View {
         link.folderID = folder.id
         showSettings = false
         router.pending = link
-        if path.last?.id != folder.id { open(folder, from: .shelf) }
+        if path.last?.folder.id != folder.id { open(folder) }
     }
 
     /// The welcome tour's folder, added to the Library if it isn't there.
@@ -162,7 +206,7 @@ struct LibraryView: View {
             failure = Failure(title: "Couldn’t add the welcome tour", message: "Margarine couldn’t save it to your Library. Try again.")
             return
         }
-        open(folder, from: .shelf)
+        open(folder)
     }
 
     private func addFolder(_ url: URL) {
@@ -176,7 +220,7 @@ struct LibraryView: View {
         let isBook = FolderScanner.isBook(url.lastPathComponent) && !url.hasDirectoryPath
         let name = isBook ? url.deletingPathExtension().lastPathComponent : url.lastPathComponent
         if let existing = folders.first(where: { !$0.isSample && $0.name == name && sameFolder($0, url) }) {
-            open(existing, from: .shelf)
+            open(existing)
             return
         }
         let folder = LibraryFolder(name: name, bookmark: bookmark)
@@ -184,7 +228,7 @@ struct LibraryView: View {
         context.insert(folder)
         do {
             try context.save()
-            open(folder, from: .shelf)
+            open(folder)
         } catch {
             context.rollback()
             failure = Failure(title: "Couldn’t add folder", message: "Margarine couldn’t save it to your Library. Try again.")
@@ -198,7 +242,7 @@ struct LibraryView: View {
 
     private func remove(_ folder: LibraryFolder, deleteAnnotations: Bool) {
         let name = folder.displayTitle
-        let coverID = folder.id
+        let folderID = folder.id
         do {
             if deleteAnnotations {
                 let id = folder.id
@@ -209,11 +253,47 @@ struct LibraryView: View {
             context.delete(folder)
             try context.save()
             if wasSample { tourRemoved = true }
-            CoverStore.shared.forget(coverID)
+            CoverStore.shared.forget(folderID)
+            ShelfStore.shared.forget(folderID)
         } catch {
             // All or nothing: never leave a folder half removed, with some of its highlights gone.
             context.rollback()
             failure = Failure(title: "Couldn’t remove “\(name)”", message: "Nothing was removed. Try again.")
+        }
+    }
+}
+
+/// What the reader opens: a folder where it was left, or a document or book in it.
+private struct ReaderTarget: Hashable {
+    let folder: LibraryFolder
+    let item: String?
+    /// What it opens out of.
+    let place: ShelfPlace
+    /// Each opening is its own, also of the same item.
+    let opening = UUID()
+}
+
+/// Which document an open reader is on.
+private struct ReadingPlace: Equatable {
+    let opening: UUID
+    let document: String?
+}
+
+private enum LibraryShelf: Identifiable {
+    case folder(LibraryFolder)
+    case books([LibraryFolder])
+
+    var id: String {
+        switch self {
+        case .folder(let folder): folder.id.uuidString
+        case .books: "books"
+        }
+    }
+
+    func holds(_ folder: LibraryFolder) -> Bool {
+        switch self {
+        case .folder(let own): own.id == folder.id
+        case .books: folder.isBook
         }
     }
 }

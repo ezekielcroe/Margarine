@@ -40,13 +40,26 @@ enum FolderAccess {
 
     nonisolated static let sampleFolderName = "Welcome to Margarine"
 
+    nonisolated private static func sampleRoot() throws -> URL {
+        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appending(path: "Samples", directoryHint: .isDirectory)
+            .appending(path: sampleFolderName, directoryHint: .isDirectory)
+    }
+
+    /// Where a Library entry is, for a look at it from outside the reader. The samples are unpacked
+    /// only if they never were: the reader may be using them.
+    nonisolated static func root(bookmark: Data?, isSample: Bool) throws -> URL {
+        if let bookmark { return try resolve(bookmark).url }
+        guard isSample else { throw FolderAccessError.missingBookmark }
+        let root = try sampleRoot()
+        return FileManager.default.fileExists(atPath: root.path(percentEncoded: false)) ? root : try installSamples()
+    }
+
     /// Sample documents ship in the bundle as `Sample__<dir>__<file>.md` (the resource build
     /// flattens folders) and are unpacked into Application Support on each launch.
     nonisolated static func installSamples() throws -> URL {
         let fm = FileManager.default
-        let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let root = support.appending(path: "Samples", directoryHint: .isDirectory)
-            .appending(path: sampleFolderName, directoryHint: .isDirectory)
+        let root = try sampleRoot()
 
         let sources = bundleFiles().filter { $0.lastPathComponent.hasPrefix("Sample__") }
         guard !sources.isEmpty else { throw FolderAccessError.noSamples }

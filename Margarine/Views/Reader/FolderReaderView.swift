@@ -29,6 +29,7 @@ struct MissingDocument: Equatable {
 /// Reads one Library folder like a book: its Markdown files are the chapters.
 struct FolderReaderView: View {
     let folder: LibraryFolder
+    private let item: String?
 
     @Environment(\.modelContext) private var context
     @Environment(SettingsStore.self) private var store
@@ -92,8 +93,10 @@ struct FolderReaderView: View {
     @AppStorage("knowsReaderControls") private var knowsControls = false
     @AppStorage("exportGrouping") private var exportGrouping: AnnotationExport.Grouping = .heading
 
-    init(folder: LibraryFolder) {
+    /// `item`: a document or a book in the folder to open, rather than where it was left.
+    init(folder: LibraryFolder, item: String? = nil) {
         self.folder = folder
+        self.item = item
         _session = State(initialValue: FolderSession(folder: folder))
     }
 
@@ -740,10 +743,24 @@ struct FolderReaderView: View {
         reader.call("setFolder", FolderPayload(files: tree.allPaths, signals: .init(obsidian: tree.hasObsidian)))
         if router.pending?.folderID == folder.id {
             await followPendingLink()
-        } else if let path = session.initialPath {
+        } else if let path = startingPath {
             await open(path)
         }
         await loadTitlesIfWanted()
+    }
+
+    /// The item asked for (a book: where it was left, else its first chapter), or the folder's place.
+    private var startingPath: String? {
+        guard let item else { return session.initialPath }
+        if session.contains(item) { return item }
+        let chapters = session.documents.filter { $0.hasPrefix(item + "/") }
+        guard let first = chapters.first else {
+            showToast("“\(session.title(for: item))” isn’t in this folder any more")
+            return session.initialPath
+        }
+        if let last = folder.lastDocumentPath, chapters.contains(last) { return last }
+        let states = documentStates()
+        return chapters.compactMap { states[$0] }.max { ($0.lastOpenedAt ?? .distantPast) < ($1.lastOpenedAt ?? .distantPast) }?.path ?? first
     }
 
     /// With nothing to read yet (a slow folder, a book coming down from iCloud), show the way back.

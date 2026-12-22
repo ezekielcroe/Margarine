@@ -13,7 +13,13 @@ struct BackEntry: Equatable {
 @Observable
 final class FolderSession {
     let folder: LibraryFolder
-    private(set) var tree: FolderTree? { didSet { spans = [:]; folderSpan = nil } }
+    private(set) var tree: FolderTree? {
+        didSet {
+            spans = [:]
+            folderSpan = nil
+            if let tree { ShelfStore.shared.update(folder.id, tree: tree) }
+        }
+    }
     var currentPath: String?
     var backStack: [BackEntry] = []
     var errorMessage: String?

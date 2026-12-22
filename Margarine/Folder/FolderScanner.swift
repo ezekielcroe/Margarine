@@ -8,6 +8,8 @@ nonisolated struct DocNode: Identifiable, Hashable, Sendable {
     var children: [DocNode]?
     /// The title to show when it isn't the file name: a book's title, a chapter's.
     var label: String? = nil
+    /// A Markdown file's size in bytes.
+    var length = 0
 
     var title: String { label ?? (isFolder ? name : FolderScanner.title(forFileName: name)) }
 }
@@ -66,7 +68,8 @@ nonisolated enum FolderScanner {
         (name as NSString).pathExtension.lowercased() == "epub"
     }
 
-    static func scan(root: URL) -> FolderTree {
+    /// `openingBooks: false` lists each book as a single document without reading it, for the shelf.
+    static func scan(root: URL, openingBooks: Bool = true) -> FolderTree {
         if DocumentSource.isBookFile(root) { return scanBook(root) }
         let fm = FileManager.default
         var documents: [String] = []
@@ -81,7 +84,9 @@ nonisolated enum FolderScanner {
         func book(_ url: URL, path: String) -> DocNode {
             let name = url.lastPathComponent
             let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus
-            if status == .notDownloaded {
+            if !openingBooks {
+                // Listed below by its file name.
+            } else if status == .notDownloaded {
                 unopened.insert(path)
             } else if let outline = try? EpubCache.shared.outline(at: url) {
                 titles[path] = outline.title
@@ -129,8 +134,9 @@ nonisolated enum FolderScanner {
                     }
                 } else if isMarkdown(name) {
                     documents.append(path)
-                    lengths[path] = (try? item.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
-                    nodes.append(DocNode(id: path, name: name, isFolder: false, children: nil))
+                    let length = (try? item.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+                    lengths[path] = length
+                    nodes.append(DocNode(id: path, name: name, isFolder: false, children: nil, length: length ?? 0))
                 } else if isBook(name) {
                     nodes.append(book(item, path: path))
                 } else if assetExtensions.contains((name as NSString).pathExtension.lowercased()) {
