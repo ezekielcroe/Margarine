@@ -118,7 +118,15 @@ struct FolderReaderView: View {
         presented
             .task { await start() }
             .task { await showChromeIfStuck() }
-            .onAppear { store.activeReaderScheme = readerScheme }
+            // Only while the page covers the screen: the Library keeps its own light or dark, also while
+            // the page opens out of it and closes back into it.
+            .background {
+                ScreenPresence {
+                    store.activeReaderScheme = readerScheme
+                } onLeaving: {
+                    store.activeReaderScheme = nil
+                }
+            }
             .onChange(of: store.settings.theme) { _, _ in store.activeReaderScheme = readerScheme }
             .onDisappear {
                 store.activeReaderScheme = nil
