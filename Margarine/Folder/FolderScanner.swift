@@ -8,6 +8,8 @@ nonisolated struct DocNode: Identifiable, Hashable, Sendable {
     var children: [DocNode]?
     /// The title to show when it isn't the file name: a book's title, a chapter's.
     var label: String? = nil
+    /// A Markdown file's size in bytes.
+    var length = 0
 
     var title: String { label ?? (isFolder ? name : FolderScanner.title(forFileName: name)) }
 }
@@ -21,10 +23,16 @@ nonisolated struct FolderTree: Sendable {
     var hasObsidian: Bool
     /// Titles that aren't file names, by path: books and their chapters.
     var titles: [String: String] = [:]
+    /// Each document's size in bytes, for how much of the whole it is (see `ReadingSpan`).
+    var lengths: [String: Int] = [:]
     /// Books still in iCloud, listed as one document each until they are downloaded.
     var unopenedBooks: Set<String> = []
     /// The Library entry is an EPUB book, not a folder.
     var isBook = false
+    /// What the Contents panel lists (see `Contents`).
+    var contents: [ContentsNode] = []
+    /// A book's authors, for a Library entry that is a book.
+    var byline: String? = nil
 
     var allPaths: [String] { documents + assets }
 }
@@ -60,27 +68,34 @@ nonisolated enum FolderScanner {
         (name as NSString).pathExtension.lowercased() == "epub"
     }
 
-    static func scan(root: URL) -> FolderTree {
+    /// `openingBooks: false` lists each book as a single document without reading it, for the shelf.
+    static func scan(root: URL, openingBooks: Bool = true) -> FolderTree {
         if DocumentSource.isBookFile(root) { return scanBook(root) }
         let fm = FileManager.default
         var documents: [String] = []
         var assets: [String] = []
         var titles: [String: String] = [:]
+        var lengths: [String: Int] = [:]
         var unopened: Set<String> = []
+        var books: [String: EpubBook.Outline] = [:]
 
         /// A book as a folder of chapters; one still in iCloud, or one that can't be read, as a
         /// single document (reading it downloads the book, or says what is wrong).
         func book(_ url: URL, path: String) -> DocNode {
             let name = url.lastPathComponent
             let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus
-            if status == .notDownloaded {
+            if !openingBooks {
+                // Listed below by its file name.
+            } else if status == .notDownloaded {
                 unopened.insert(path)
             } else if let outline = try? EpubCache.shared.outline(at: url) {
                 titles[path] = outline.title
+                books[path] = outline
                 let chapters = outline.chapters.map { chapter -> DocNode in
                     let chapterPath = path + "/" + chapter.entry
                     documents.append(chapterPath)
                     titles[chapterPath] = chapter.title
+                    lengths[chapterPath] = chapter.length
                     return DocNode(id: chapterPath, name: (chapter.entry as NSString).lastPathComponent, isFolder: false, label: chapter.title)
                 }
                 return DocNode(id: path, name: name, isFolder: true, children: chapters, label: outline.title)
@@ -96,7 +111,7 @@ nonisolated enum FolderScanner {
         func walk(_ url: URL, rel: String, depth: Int) -> [DocNode] {
             guard depth < 16, documents.count < maxDocuments,
                   let items = try? fm.contentsOfDirectory(
-                      at: url, includingPropertiesForKeys: [.isDirectoryKey],
+                      at: url, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
                       options: [.skipsHiddenFiles, .skipsPackageDescendants])
             else { return [] }
 
@@ -119,7 +134,9 @@ nonisolated enum FolderScanner {
                     }
                 } else if isMarkdown(name) {
                     documents.append(path)
-                    nodes.append(DocNode(id: path, name: name, isFolder: false, children: nil))
+                    let length = (try? item.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+                    lengths[path] = length
+                    nodes.append(DocNode(id: path, name: name, isFolder: false, children: nil, length: length ?? 0))
                 } else if isBook(name) {
                     nodes.append(book(item, path: path))
                 } else if assetExtensions.contains((name as NSString).pathExtension.lowercased()) {
@@ -132,15 +149,17 @@ nonisolated enum FolderScanner {
         let nodes = walk(root, rel: "", depth: 0)
         let hasObsidian = fm.fileExists(atPath: root.appending(path: ".obsidian").path(percentEncoded: false))
         return FolderTree(nodes: nodes, documents: documents, assets: assets, hasObsidian: hasObsidian,
-                          titles: titles, unopenedBooks: unopened)
+                          titles: titles, lengths: lengths, unopenedBooks: unopened,
+                          contents: Contents.build(nodes: nodes, books: books, isBook: false))
     }
 
     /// A Library entry that is a book: its chapters, at their archive paths.
     private static func scanBook(_ url: URL) -> FolderTree {
         let name = url.lastPathComponent
         guard let outline = try? EpubCache.shared.outline(at: url) else {
-            return FolderTree(nodes: [DocNode(id: name, name: name, isFolder: false)], documents: [name], assets: [],
-                              hasObsidian: false, isBook: true)
+            let node = DocNode(id: name, name: name, isFolder: false)
+            return FolderTree(nodes: [node], documents: [name], assets: [], hasObsidian: false, isBook: true,
+                              contents: Contents.build(nodes: [node], books: [:], isBook: false))
         }
         var titles: [String: String] = [:]
         let nodes = outline.chapters.map { chapter -> DocNode in
@@ -148,7 +167,11 @@ nonisolated enum FolderScanner {
             return DocNode(id: chapter.entry, name: (chapter.entry as NSString).lastPathComponent, isFolder: false, label: chapter.title)
         }
         return FolderTree(nodes: nodes, documents: outline.chapters.map(\.entry), assets: [], hasObsidian: false,
-                          titles: titles, isBook: true)
+                          titles: titles,
+                          lengths: Dictionary(outline.chapters.map { ($0.entry, $0.length) }, uniquingKeysWith: { a, _ in a }),
+                          isBook: true,
+                          contents: Contents.build(nodes: nodes, books: ["": outline], isBook: true),
+                          byline: outline.authors.isEmpty ? nil : ListFormatter.localizedString(byJoining: outline.authors))
     }
 }
 

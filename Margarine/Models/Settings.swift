@@ -71,6 +71,19 @@ struct ReaderSettings: Codable, Equatable {
         var label: String { self == .scroll ? "Scroll" : "Pages" }
     }
 
+    /// How a page turns in page mode. With Reduce Motion on, pages change without moving.
+    enum PageTurn: String, Codable, CaseIterable, Identifiable {
+        case curl, slide, fade
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .curl: "Curl"
+            case .slide: "Slide"
+            case .fade: "Fade"
+            }
+        }
+    }
+
     var theme: Theme = .system
     var font: Font = .serif
     var size: Double = 19
@@ -80,6 +93,10 @@ struct ReaderSettings: Codable, Equatable {
     var justify: Bool = false
     var mode: Mode = .scroll
     var spread: Bool = true
+    var pageTurn: PageTurn = .curl
+    /// Page mode: a closing page after each Markdown document, with the next one a tap away. Books
+    /// have one only after their last chapter, whatever this says.
+    var endPages: Bool = true
     /// Paragraph numbers in the margin.
     var paragraphNumbers: Bool = false
     /// First-line indents instead of space between paragraphs.
@@ -109,7 +126,7 @@ struct ReaderSettings: Codable, Equatable {
         ReaderSettingsPayload(
             theme: resolvedTheme(scheme).rawValue, font: fontFace == nil ? font.rawValue : "user",
             size: effectiveSize(typeSize), lineHeight: lineHeight, measure: measure, justify: justify,
-            mode: mode.rawValue, spread: spread, paragraphNumbers: paragraphNumbers, indents: indents,
+            mode: mode.rawValue, spread: spread, pageTurn: pageTurn.rawValue, endPages: endPages, paragraphNumbers: paragraphNumbers, indents: indents,
             contrast: contrast, lang: Locale.preferredLanguages.first ?? "en", fontFace: fontFace
         )
     }
@@ -124,6 +141,8 @@ nonisolated struct ReaderSettingsPayload: Encodable, Sendable {
     var justify: Bool
     var mode: String
     var spread: Bool
+    var pageTurn: String
+    var endPages: Bool
     var paragraphNumbers: Bool
     var indents: Bool
     /// Increase Contrast is on.

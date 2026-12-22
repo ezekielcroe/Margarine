@@ -138,6 +138,27 @@ import Foundation
     } catch {
         check(false, "the EPUB 2 book parses (font obfuscation isn't DRM): \(error)")
     }
+    // Covers: how each kind of book names its own.
+    func cover(manifest: String = "", metadata: String = "", guide: String = "", extra: [(String, String)] = []) -> String? {
+        var variant = files + [("OPS/img/front.jpg", "jpg"), ("OPS/img/a-cover.png", "png")] + extra
+        variant[2].1 = opf
+            .replacingOccurrences(of: "</manifest>", with: "<item id=\"front\" href=\"img/front.jpg\" media-type=\"image/jpeg\" \(manifest)/></manifest>")
+            .replacingOccurrences(of: "</metadata>", with: metadata + "</metadata>")
+            .replacingOccurrences(of: "</package>", with: guide + "</package>")
+        return (try? EpubBook(data: storedZip(variant)))?.outline.cover
+    }
+    check(cover() == nil, "a picture that nothing calls a cover isn't one: \(cover() ?? "nil")")
+    check(cover(manifest: "properties=\"cover-image\"") == "OPS/img/front.jpg", "EPUB 3's cover-image")
+    check(cover(metadata: "<meta name=\"cover\" content=\"front\"/>") == "OPS/img/front.jpg", "EPUB 2's cover meta")
+    check(cover(metadata: "<meta name=\"cover\" content=\"gone\"/>") == nil, "a cover id that leads nowhere")
+    check(cover(guide: "<guide><reference type=\"cover\" href=\"Text/front.html\"/></guide>",
+                extra: [("OPS/Text/front.html", "<html><body><svg><image xlink:href=\"../img/a-cover.png\"/></svg></body></html>")])
+          == "OPS/img/a-cover.png", "the picture on the guide's cover page")
+    check(cover(manifest: "/><item id=\"x\" href=\"img/a-cover.png\" media-type=\"image/png\"") == "OPS/img/a-cover.png",
+          "a picture named like a cover")
+    check(cover(manifest: "/><item id=\"cover\" href=\"img/c.svg\" media-type=\"image/svg+xml\"", extra: [("OPS/img/c.svg", "<svg/>")]) == nil,
+          "an SVG cover can't be drawn")
+
     files[files.count - 1].1 = "<encryption><EncryptedData><EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/></EncryptedData></encryption>"
     do {
         _ = try EpubBook(data: storedZip(files))
@@ -195,7 +216,7 @@ import Foundation
 }
 
 /// A ZIP archive with every file stored uncompressed (the reader doesn't check CRCs).
-private func storedZip(_ files: [(String, String)]) -> Data {
+func storedZip(_ files: [(String, String)]) -> Data {
     var out = Data()
     var central = Data()
     func u16(_ v: Int, _ d: inout Data) { d.append(UInt8(v & 0xFF)); d.append(UInt8((v >> 8) & 0xFF)) }

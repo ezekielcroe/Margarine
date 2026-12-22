@@ -29,8 +29,10 @@
     signals: {},
     settings: {
       theme: 'light', font: 'serif', size: 19, lineHeight: 1.55, measure: 66, justify: false, mode: 'scroll', spread: true,
-      paragraphNumbers: false, indents: false, contrast: false, lang: 'en', fontFace: null,
+      pageTurn: 'slide', paragraphNumbers: false, indents: false, contrast: false, lang: 'en', fontFace: null,
     },
+    // A page turn being drawn (curl or fade, see beginTurn): { finishNow }. A new turn finishes it first.
+    anim: null,
     page: 0,
     pageCount: 1,
     stride: 0,
@@ -43,6 +45,7 @@
     leaves: [],
     text: null,
     next: null,
+    book: null, // the book the open document is a chapter of: { title, last }
     // The documents either side, sent ahead by Swift (setNeighbours): { forPath, next, prev }.
     neighbours: null,
     // Messages for Swift held back during a drag into a neighbour document (see beginAdvance).
@@ -55,6 +58,8 @@
     relayoutTimer: 0,
     holdPosition: false,
     suppressClick: false,
+    cut: false, // set while a jump happens under a cross-fade (see crossFade)
+    edgeTaps: [], // recent taps that turned the page from its edges (see the dblclick listener)
     selectionWasActive: false,
     fragmentMode: false,
     insets: { top: 0, bottom: 0, left: 0, right: 0, cutoutTop: 0, cutoutBottom: 0 },
@@ -80,13 +85,22 @@
   function post(type, body) {
     const msg = Object.assign({ type }, body || {});
     // While a neighbour document is only being shown (a drag past the end, see beginAdvance), Swift
-    // hears nothing until the turn is made.
-    if (S.deferred) { S.deferred.push(msg); return; }
+    // hears nothing until the turn is made. Errors are never held back.
+    if (S.deferred && type !== 'log') { S.deferred.push(msg); return; }
     try {
       window.webkit.messageHandlers.margarine.postMessage(msg);
     } catch (e) {
       console.log('[margarine]', JSON.stringify(msg));
     }
+  }
+
+  /** Tells Swift a curl is under way, so the header and footer it draws over the page step aside. Sent
+   *  at once: a turn being dragged holds other messages back. */
+  let turning = false;
+  function signalTurn(on) {
+    if (on === turning) return;
+    turning = on;
+    try { window.webkit.messageHandlers.margarine.postMessage({ type: 'turning', on }); } catch (e) { /* no app */ }
   }
 
   window.onerror = (message, source, line) => post('log', { message: `${message} @${line}` });
@@ -190,6 +204,7 @@
   function render(p) {
     S.path = p.path;
     S.next = p.next || null;
+    S.book = p.book || null;
     S.neighbours = null;
     S.payload = p;
     S.annotations = p.annotations || [];
@@ -210,6 +225,7 @@
     applyDocumentLanguage();
     fitListMarkers();
     buildTitleBlock();
+    markOpener();
     numberParagraphs();
     const h1 = (res.headings || []).find((h) => h.level === 1);
     S.title = res.title || (h1 && h1.text) || fileTitle(p.path);
@@ -222,6 +238,7 @@
     const painted = paintAnnotations();
     if (p.fragment) goToFragment(p.fragment, false);
     else if (p.atEnd) goToEnd();
+    else if (typeof p.progress === 'number') goToProgress(p.progress);
     else if (p.position && p.position.line >= 0) restorePosition(p.position);
     else goToStart();
     post('rendered', {
@@ -459,6 +476,7 @@
     S.metaPrefs = { show: p.show !== false, visibility: p.visibility || {} };
     if (!S.path) return;
     buildTitleBlock();
+    markOpener();
     S.text = null;
     relayout();
   }
@@ -467,43 +485,42 @@
     return String(path || '').split('/').pop().replace(/\.(md|markdown|mdown|mkd)$/i, '');
   }
 
-  /** Paged mode: a last page saying the document has ended, with the next one a tap away. */
+  /** A document that starts with its heading opens like a chapter in a printed book: the heading
+   *  set lower on the page, the first line of text after it in small caps (reader.css). Not under a
+   *  title block, which is its own opening. */
+  function markOpener() {
+    for (const el of content.querySelectorAll('.mg-opener, .mg-opener-lead')) el.classList.remove('mg-opener', 'mg-opener-lead');
+    const first = content.firstElementChild;
+    if (!first || !first.matches('h1, h2')) return;
+    first.classList.add('mg-opener');
+    let lead = first.nextElementSibling;
+    // A picture under the heading belongs to the opening: the text starts after it.
+    while (lead && lead.querySelector('img') && !lead.textContent.trim()) lead = lead.nextElementSibling;
+    if (lead && lead.matches('p')) lead.classList.add('mg-opener-lead');
+  }
+
+  /** This document ends its book, or the folder: going on past it brings Swift's closing screen. */
+  function finishes() { return S.book ? S.book.last : !S.next; }
+
+  /** Paged mode: a last page after a Markdown document, with the next one a tap away, unless the
+   *  reader turned them off. A book's chapters run on into each other and have none. */
   function updateEndPage() {
     const old = content.querySelector('.mg-endpage');
     if (old) old.remove();
-    if (!paged() || !S.path) return;
-    const page = document.createElement('div');
-    page.className = 'mg-endpage';
-    const title = document.createElement('p');
-    title.className = 'mg-endpage-title';
-    title.textContent = S.title ? `End of “${S.title}”` : 'End of document';
-    page.append(title);
-    if (S.next) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'mg-endpage-next';
-      const label = document.createElement('span');
-      label.className = 'mg-endpage-label';
-      label.textContent = 'Read next';
-      const doc = document.createElement('span');
-      doc.className = 'mg-endpage-doc';
-      doc.textContent = S.next.title;
-      button.append(label, doc);
-      page.append(button);
-    } else {
-      const note = document.createElement('p');
-      note.className = 'mg-endpage-note';
-      note.textContent = 'That’s the last document in this folder.';
-      page.append(note);
-    }
+    if (!paged() || !S.path || S.book || !S.next || S.settings.endPages === false) return;
+    const page = el('div', 'mg-endpage');
+    page.append(el('p', 'mg-endpage-title', S.title ? `End of “${S.title}”` : 'End of document'));
+    const button = el('button', 'mg-endpage-next');
+    button.type = 'button';
+    button.append(el('span', 'mg-endpage-label', 'Read next'), el('span', 'mg-endpage-doc', S.next.title));
+    page.append(button);
     content.insertBefore(page, document.getElementById('mg-end'));
   }
 
   function updateEndcard() {
-    if (S.next && S.settings.mode === 'scroll') {
-      endcard.hidden = false;
-      endcard.dataset.label = S.next.title;
-    } else endcard.hidden = true;
+    endcard.hidden = S.settings.mode !== 'scroll' || !S.path;
+    endcard.dataset.label = finishes() ? 'Finish' : `Read next  ›  ${S.next.title}`;
+    endcard.setAttribute('aria-label', finishes() ? 'Finish' : `Read next: ${S.next.title}`);
   }
 
   // ----------------------------------------------------------------- layout
@@ -558,7 +575,7 @@
         right += extra;
       }
       // Pages start below (and end above) a camera cut-out, so text can run full width beside it.
-      const top = Math.max(inset.top + 30, inset.cutoutTop + 10);
+      const top = Math.max(inset.top + 38, inset.cutoutTop + 10);
       const bottom = Math.max(inset.bottom + 40, inset.cutoutBottom + 10);
       const height = H - top - bottom;
       Object.assign(content.style, {
@@ -753,6 +770,7 @@
 
   function goToElement(el, animate) {
     if (!el) return;
+    animate = animate && !S.cut;
     if (paged()) {
       const r = el.getClientRects()[0] || el.getBoundingClientRect();
       goToPage(pageOfX(r.left), animate);
@@ -786,6 +804,14 @@
     settlePosition();
   }
 
+  /** How far through the document, 0...1: the slider's places. Undoes `progress()`. */
+  function goToProgress(f) {
+    f = Math.max(0, Math.min(1, f));
+    if (paged()) goToPage(Math.round(f * (S.pageCount - 1)), false, true);
+    else window.scrollTo(0, f * (document.documentElement.scrollHeight - window.innerHeight));
+    settlePosition();
+  }
+
   function goToLine(line) {
     const el = leafForLine(line);
     goToElement(el, true);
@@ -812,6 +838,13 @@
     return max > 0 ? Math.min(window.scrollY / max, 1) : 1;
   }
 
+  /** A chapter's opening page and an end page say where they are themselves: no running header. */
+  function barePage() {
+    if (!paged() || S.page === 0) return true;
+    const end = content.querySelector('.mg-endpage');
+    return !!end && pageOfX(end.getBoundingClientRect().left) === S.page;
+  }
+
   function reportPosition(force, byUser) {
     if (!S.position) return;
     const body = {
@@ -823,6 +856,7 @@
       paged: paged(),
       marks: visibleMarks(),
       address: addressOf(S.position),
+      bare: barePage(),
     };
     updateRibbon(body.marks.length > 0);
     const key = JSON.stringify(body);
@@ -852,26 +886,37 @@
     }
   }
 
-  function nextPage() {
-    if (!paged() || S.busy) return;
+  /** `y` is where a tap landed, so a curl lifts from that height; keys curl from the lower corner. */
+  function nextPage(y) {
+    if (!paged()) return;
+    if (S.anim) S.anim.finishNow(); // turning quickly: the turn under way completes at once
+    if (S.busy) return;
     if (S.page >= S.pageCount - 1) {
-      if (advance(1)) return;
+      if (advance(1, y)) return;
       setTranslate(-S.page * S.stride, true);
       post('edge', { dir: 'next' });
       return;
     }
-    goToPage(S.page + 1, true);
+    turnWithin(1, y);
   }
 
-  function prevPage() {
-    if (!paged() || S.busy) return;
+  function prevPage(y) {
+    if (!paged()) return;
+    if (S.anim) S.anim.finishNow();
+    if (S.busy) return;
     if (S.page <= 0) {
-      if (advance(-1)) return;
+      if (advance(-1, y)) return;
       setTranslate(0, true);
       post('edge', { dir: 'prev' });
       return;
     }
-    goToPage(S.page - 1, true);
+    turnWithin(-1, y);
+  }
+
+  /** One page on within the document, in the page-turn style chosen. */
+  function turnWithin(dir, y) {
+    if (turnStyle() === 'slide' || turnStyle() === 'none') { goToPage(S.page + dir, true); return; }
+    endTurn(beginTurn(dir, y), true, true);
   }
 
   // ------------------------------------------------------ neighbour documents
@@ -881,31 +926,34 @@
   }
 
   function neighbour(dir) {
+    if (dir > 0 && finishes()) return null;
     return S.neighbours ? (dir > 0 ? S.neighbours.next : S.neighbours.prev) || null : null;
   }
 
   /** Goes on to the next (dir > 0) or previous document from the copy Swift sent ahead, without
    *  waiting for the file. In page mode the new document slides in joined to the page leaving, as
    *  one more page turn. Returns false when there is no copy (Swift then opens it after 'edge'). */
-  function advance(dir) {
-    const peek = beginAdvance(dir);
+  function advance(dir, y) {
+    const peek = beginAdvance(dir, y);
     if (!peek) return false;
-    endAdvance(peek, true, 0);
+    endAdvance(peek, true, 0, true);
     return true;
   }
 
   /** Puts the neighbour document on the page, ready to slide in, while a copy of the page being
    *  left lies over it. Nothing is told to Swift yet (its messages wait in S.deferred): a drag can
    *  still be let go short of the turn, and then the old document comes back as if nothing happened. */
-  function beginAdvance(dir) {
+  function beginAdvance(dir, y) {
     const n = neighbour(dir);
     if (!n) return null;
     closePopover();
     const animate = paged() && !reduceMotion.matches;
+    const style = animate ? turnStyle() : 'none';
     const peek = {
       dir,
       path: n.path,
       animate,
+      style,
       oldPayload: S.payload,
       oldAnnotations: S.annotations,
       oldNeighbours: S.neighbours,
@@ -916,11 +964,10 @@
     render(n);
     if (animate) {
       const { leaving } = peek;
-      for (const { name, range } of leaving.ranges) {
-        let h = CSS.highlights.get(name);
-        if (!h) { h = new Highlight(); CSS.highlights.set(name, h); }
-        h.add(range);
-      }
+      paintRanges(leaving.ranges);
+      // A curl or a fade lays the leaving page over the new one; only a slide moves them apart.
+      if (style === 'curl') { peek.curl = startCurl(leaving, dir, y); return peek; }
+      if (style === 'fade') { startFade(leaving); return peek; }
       // Each layer shows only its own page: otherwise the pages beside it (the new document's end
       // page, say) show through the other layer as the two pass.
       leaving.el.style.clipPath = pageClip(leaving.page);
@@ -946,11 +993,13 @@
   }
 
   /** Finishes the turn (commit) or puts the old document back. `dx` is where the finger left it. */
-  function endAdvance(peek, commit, dx) {
+  /** `tapped`: the whole turn is played (a tap or key), not finished from where a finger left it. */
+  function endAdvance(peek, commit, dx, tapped) {
     const W = S.stride;
     const pulled = Math.abs(peek.dir > 0 ? Math.min(dx, 0) : Math.max(dx, 0));
     // The part of a turn the finger already did is not done again: a long pull finishes faster.
     const ms = Math.round(Math.max(160, 300 * (commit ? W - pulled : pulled) / W));
+    const sliding = peek.style === 'slide';
     S.busy = peek.animate;
     if (commit) {
       // Swift catches up first (current document, highlights), then hears what the render said.
@@ -959,12 +1008,15 @@
       post('advanced', { path: peek.path, dir: peek.dir > 0 ? 'next' : 'prev' });
       deferred.forEach((msg) => post(msg.type, msg));
       if (!peek.animate) return;
-      followAdvance(peek, -peek.dir * W, ms);
-      setTimeout(() => finishLayers(peek), ms + 40);
+      if (sliding) {
+        followAdvance(peek, -peek.dir * W, ms);
+        setTimeout(() => finishLayers(peek), ms + 40);
+      } else {
+        finishTurn(peek, true, tapped, () => { releaseLayers(peek); S.busy = false; });
+      }
       return;
     }
-    if (peek.animate) followAdvance(peek, 0, ms);
-    setTimeout(() => {
+    const restore = () => {
       // Back to the old document, drawn again under its copy so the swap can't be seen.
       S.deferred = [];
       render(Object.assign({}, peek.oldPayload, {
@@ -973,9 +1025,16 @@
       goToPage(peek.oldPage, false, true);
       S.deferred = null;
       S.neighbours = peek.oldNeighbours;
-      if (peek.animate) finishLayers(peek);
+      if (peek.animate) { if (sliding) finishLayers(peek); else releaseLayers(peek); }
       S.busy = false;
-    }, peek.animate ? ms + 20 : 0);
+    };
+    if (!peek.animate) { setTimeout(restore, 0); return; }
+    if (sliding) {
+      followAdvance(peek, 0, ms);
+      setTimeout(restore, ms + 20);
+    } else {
+      finishTurn(peek, false, false, restore);
+    }
   }
 
   function finishLayers(peek) {
@@ -984,39 +1043,429 @@
     content.style.transition = 'none';
     content.style.transform = `translate3d(${-S.page * S.stride}px,0,0)`;
     peek.leaving.el.remove();
-    for (const { name, range } of peek.leaving.ranges) {
+    unpaintRanges(peek.leaving.ranges);
+  }
+
+  /** Highlights drawn on a copy of the page (its ranges are its own, mapped from #content). */
+  function paintRanges(ranges) {
+    for (const { name, range } of ranges) {
+      let h = CSS.highlights.get(name);
+      if (!h) { h = new Highlight(); CSS.highlights.set(name, h); }
+      h.add(range);
+    }
+  }
+
+  function unpaintRanges(ranges) {
+    for (const { name, range } of ranges) {
       const h = CSS.highlights.get(name);
       if (h) h.delete(range);
     }
   }
 
-  /** Where #content is drawn right now, mid-drag or mid-turn included. */
-  function drawnX() {
-    const t = getComputedStyle(content).transform;
-    return t && t !== 'none' ? new DOMMatrixReadOnly(t).m41 : 0;
+  // ------------------------------------------------------------ page turns
+
+  /** 'curl', 'slide' or 'fade', as chosen; 'none' with Reduce Motion. */
+  function turnStyle() {
+    if (reduceMotion.matches) return 'none';
+    return S.settings.pageTurn || 'slide';
   }
+
+  // The curl's own layers, inside the pager. Paper lies under the turning page wherever it still lies
+  // flat (pages are text on a clear background); the flap is the turned-over part, showing the back
+  // of the paper; the shade is the shadow it casts on the page beneath. In a spread the back of the
+  // page is the next left-hand page: its text (a copy of that spread, see startCurl) lies on the
+  // flap, and the gloss shades the flap over it.
+  const turnPaper = document.createElement('div');
+  turnPaper.className = 'mg-turn-paper';
+  const curlShade = document.createElement('div');
+  curlShade.className = 'mg-curl-shade';
+  const curlFlap = document.createElement('div');
+  curlFlap.className = 'mg-curl-flap';
+  const curlGloss = document.createElement('div');
+  curlGloss.className = 'mg-curl-gloss';
+  const curlLayers = [turnPaper, curlShade, curlFlap, curlGloss];
+  for (const el of curlLayers) {
+    el.hidden = true;
+    el.setAttribute('aria-hidden', 'true');
+    pager.append(el);
+  }
+
+  /** A page on within the document, curled or faded: a copy of the page being left lies over the
+   *  page coming, and the turn is drawn between the two. Finished with endTurn. */
+  function beginTurn(dir, y) {
+    closePopover();
+    const style = turnStyle();
+    const turn = { dir, style, oldPage: S.page, leaving: copyVisiblePage() };
+    paintRanges(turn.leaving.ranges);
+    goToPage(S.page + dir, false, true);
+    if (style === 'curl') turn.curl = startCurl(turn.leaving, dir, y);
+    else startFade(turn.leaving);
+    return turn;
+  }
+
+  /** Completes a turn within the document (commit), or lays the old page back (a drag let go short). */
+  function endTurn(turn, commit, tapped) {
+    S.busy = true;
+    finishTurn(turn, commit, tapped, () => {
+      if (!commit) goToPage(turn.oldPage, false, true);
+      releaseLayers(turn);
+      S.busy = false;
+      updatePosition();
+    });
+  }
+
+  /** Plays the rest of a turn, then `done`. A tap or key plays all of it, lifting the corner on the way;
+   *  after a drag it carries on from where the finger let go. */
+  function finishTurn(turn, commit, tapped, done) {
+    if (turn.style === 'fade') {
+      if (!commit) { done(); return; }
+      const { el } = turn.leaving;
+      let timer = 0;
+      const end = () => {
+        if (!S.anim || S.anim.turn !== turn) return;
+        S.anim = null;
+        clearTimeout(timer);
+        done();
+      };
+      S.anim = { turn, finishNow: end };
+      el.style.transition = turnPaper.style.transition = 'opacity 200ms ease-out';
+      el.style.opacity = turnPaper.style.opacity = '0';
+      timer = setTimeout(end, 230);
+      return;
+    }
+    const c = turn.curl;
+    const to = (c.dir > 0) === commit ? c.turned : c.flat;
+    const distance = Math.hypot(to.x - c.P.x, to.y - c.P.y);
+    const ms = tapped ? (c.spread ? 540 : 460) : Math.round(Math.max(170, 420 * distance / (2 * c.pw)));
+    // Lifted towards the middle of the page, so a tap turns the corner over rather than sliding it.
+    const lift = tapped ? (c.cy > c.H / 2 ? 1 : -1) * c.H * 0.16 : 0;
+    playCurl(c, to, ms, lift, tapped, done);
+  }
+
+  function playCurl(c, to, ms, lift, easeBoth, done) {
+    const from = c.P;
+    const t0 = performance.now();
+    let raf = 0;
+    const end = () => {
+      if (!S.anim || S.anim.curl !== c) return;
+      S.anim = null;
+      cancelAnimationFrame(raf);
+      drawCurl(c, to);
+      done();
+    };
+    S.anim = { curl: c, finishNow: end };
+    const step = (now) => {
+      const t = Math.min(1, (now - t0) / ms);
+      const e = easeBoth ? 0.5 - Math.cos(Math.PI * t) / 2 : 1 - Math.pow(1 - t, 3);
+      const rise = Math.sin(Math.PI * e) * lift;
+      drawCurl(c, { x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e - rise });
+      if (t < 1) raf = requestAnimationFrame(step);
+      else end();
+    };
+    raf = requestAnimationFrame(step);
+  }
+
+  /** Sets a curl up. The sheet is the page that moves: forward, the copy of the page being left,
+  *  curling away from its right edge; back, the page coming (#content), curling in over the page
+  *  being left. `y` is the height of the corner that is lifted.
+  *
+  *  In a spread only the right-hand page turns, about the spine in the middle of the screen. The
+  *  sheet is then the spread whose right page turns (the one being left, going forward), shown
+  *  whole on the left and where its right page still lies flat; beneath it, only the right page
+  *  of the other spread shows. The back of the turning page is the other spread's left page: a copy
+  *  of that spread, mirrored about the spine and then across the fold, lies on the flap, and lands
+  *  exactly on the left page when the turn is done. */
+  function startCurl(leaving, dir, y) {
+    signalTurn(true);
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const spread = S.columns > 1;
+    const sheet = dir > 0 ? leaving.el : content;
+    const under = dir > 0 ? content : leaving.el;
+    const x0 = spread ? W / 2 : 0; // the spine: the turning page's left edge
+    const pw = W - x0; // the turning page's width
+    sheet.style.clipPath = '';
+    under.style.clipPath = spread ? polygon(toLocal(placement(under), rect(x0, W, H))) : '';
+    under.style.zIndex = '1';
+    turnPaper.style.zIndex = '2';
+    sheet.style.zIndex = '3';
+    const cy = Math.max(0, Math.min(H, y == null ? H * 0.9 : y));
+    const c = Object.assign(placement(sheet), {
+      dir, W, H, cy, x0, pw, spread, sheet, under,
+      flat: { x: W, y: cy }, // the corner where it lies
+      turned: { x: x0 - pw, y: cy }, // all the way over: the fold is at the spine
+      back: spread ? copyLayer(under, dir > 0 ? contentRanges() : leaving.ranges) : null,
+      P: null,
+    });
+    if (c.back) {
+      Object.assign(c.back.el.style, { zIndex: '6', transformOrigin: '0 0' });
+      paintRanges(c.back.ranges);
+    }
+    curlFlap.classList.toggle('mg-spread', spread);
+    turnPaper.hidden = curlShade.hidden = curlFlap.hidden = false;
+    curlGloss.hidden = !spread;
+    drawCurl(c, dir > 0 ? c.flat : c.turned);
+    return c;
+  }
+
+  /** Where an element is drawn: its box in the pager, and how far its pages are slid along. */
+  function placement(el) {
+    const t = getComputedStyle(el).transform;
+    return { left: el.offsetLeft, top: el.offsetTop, tx: t && t !== 'none' ? new DOMMatrixReadOnly(t).m41 : 0 };
+  }
+
+  /** Screen points in an element's own coordinates (where its clip-path is drawn). */
+  function toLocal(at, points) {
+    return points.map(([x, y]) => [x - at.left - at.tx, y - at.top]);
+  }
+
+  function rect(x0, x1, H) {
+    return [[x0, 0], [x1, 0], [x1, H], [x0, H]];
+  }
+
+  /** Where the corner is during a drag: forward it follows the finger; back, the page comes in from
+   *  its turned-over place, which for a single page is beyond the left edge, so it moves twice as fast
+   *  there and a drag across the screen lays it flat. */
+  function curlPoint(c, dx, dy) {
+    // Pulled back the other way, the page only lies flat (or stays turned): it can't go past either.
+    if (c.dir > 0) return { x: c.flat.x + Math.min(dx, 0), y: c.cy + dy };
+    return { x: c.turned.x + (2 * c.pw / c.W) * Math.max(dx, 0), y: c.cy + dy };
+  }
+
+  /** Draws the page with its corner at P. The fold is the line halfway between where the corner
+   *  lies and P, at right angles to the line joining them. In a frame on the fold (a: across it,
+   *  towards the corner; b: along it), the page beyond the fold is mirrored onto the near side. */
+  function drawCurl(c, P0) {
+    const { W, H, cy, x0, pw } = c;
+    // The page is held at the spine: its corner can't be pulled farther from the spine than the page is wide.
+    let px = P0.x;
+    let py = P0.y;
+    const reachFromSpine = Math.hypot(px - x0, py - cy);
+    if (reachFromSpine > pw) {
+      px = x0 + (px - x0) * pw / reachFromSpine;
+      py = cy + (py - cy) * pw / reachFromSpine;
+    }
+    c.P = { x: px, y: py };
+    let ux = W - px;
+    let uy = cy - py;
+    const len = Math.hypot(ux, uy);
+    if (len < 1) {
+      c.sheet.style.clipPath = '';
+      turnPaper.style.clipPath = '';
+      curlShade.style.visibility = curlFlap.style.visibility = curlGloss.style.visibility = 'hidden';
+      if (c.back) c.back.el.style.visibility = 'hidden';
+      return;
+    }
+    curlShade.style.visibility = curlFlap.style.visibility = curlGloss.style.visibility = '';
+    ux /= len;
+    uy /= len;
+    const mx = (W + px) / 2;
+    const my = (cy + py) / 2;
+    const toFrame = ([x, y]) => [(x - mx) * ux + (y - my) * uy, (y - my) * ux - (x - mx) * uy];
+    const toScreen = ([a, b]) => [mx + a * ux - b * uy, my + a * uy + b * ux];
+    const page = rect(x0, W, H).map(toFrame);
+    const lying = clipHalf(page, false).map(toScreen);
+    const folded = clipHalf(page, true);
+
+    turnPaper.style.clipPath = polygon(lying);
+    // In a spread the sheet's left page stays where it is, beside what is left of its right page.
+    c.sheet.style.clipPath = c.spread
+      ? shapes([rect(0, x0, H), lying].map((points) => toLocal(c, points)))
+      : polygon(toLocal(c, lying));
+
+    let reach = 0;
+    for (const [a] of folded) reach = Math.max(reach, a);
+    const span = W + H; // along the fold, enough to cross the screen either way
+    // The flap reaches a hair past the fold: edges meeting exactly on it leave a seam that shows the
+    // text beneath, a dotted line along the fold.
+    const SEAM = 1.5;
+    const flapClip = polygon(folded.map(([a, b]) => [reach - a + (a < 0.01 ? SEAM : 0), b + span]));
+    placeOnFold(curlFlap, ux, uy, mx, my, -reach, -span, reach + SEAM, 2 * span);
+    curlFlap.style.clipPath = flapClip;
+    const shade = Math.min(90, Math.max(10, reach * 0.55));
+    placeOnFold(curlShade, ux, uy, mx, my, 0, -span, shade, 2 * span);
+    curlShade.style.clipPath = polygon(folded.map(([a, b]) => [a, b + span]));
+    // A sliver of a fold casts almost no shadow.
+    curlShade.style.opacity = String(Math.min(1, reach / 60));
+
+    if (c.back) {
+      placeOnFold(curlGloss, ux, uy, mx, my, -reach, -span, reach + SEAM, 2 * span);
+      curlGloss.style.clipPath = flapClip;
+      // The shading goes as the page lands, so the new left page arrives plain.
+      const fromTurned = Math.hypot(px - c.turned.x, py - cy);
+      curlGloss.style.opacity = String(Math.min(1, fromTurned / (0.6 * pw)));
+      drawBack(c, ux, uy, mx, my, folded.map(toScreen));
+    }
+  }
+
+  /** The back of the turning page in a spread: the other spread's left page, carried by the fold.
+   *  A point X on the flap shows that spread at M(R(X)), M the mirror about the spine and R the
+   *  mirror across the fold; so the copy is drawn through R∘M (two mirrors: a turn, no reversal)
+   *  and clipped, in its own coordinates, to M of the folded part of the page. */
+  function drawBack(c, ux, uy, mx, my, foldedOnScreen) {
+    const b = c.back;
+    const X = 2 * c.x0; // M(x, y) = (X - x, y)
+    b.el.style.visibility = '';
+    b.el.style.clipPath = polygon(toLocal(b, foldedOnScreen.map(([x, y]) => [X - x, y])));
+    // R∘M(p) = A p + t, with A a turn through twice the fold's angle.
+    const cos2 = 2 * ux * ux - 1;
+    const sin2 = 2 * ux * uy;
+    const d = mx * ux + my * uy; // the fold's distance from the origin, along u
+    const tX = X * (1 - 2 * ux * ux) + 2 * d * ux;
+    const tY = -2 * X * ux * uy + 2 * d * uy;
+    // The copy's box turns about its own top-left (transform-origin 0 0), where its pages start at
+    // (left + tx, top) on screen; so the offset is A·(left + tx, top) + t − (left, top).
+    const ox = b.left + b.tx;
+    const oy = b.top;
+    const eX = cos2 * ox - sin2 * oy + tX - b.left;
+    const eY = sin2 * ox + cos2 * oy + tY - b.top;
+    b.el.style.transform = `matrix(${cos2},${sin2},${-sin2},${cos2},${eX},${eY})`;
+  }
+
+  /** Puts a box on the fold's frame: its top-left at (a0, b0), `w` across the fold and `h` along it. */
+  function placeOnFold(el, ux, uy, mx, my, a0, b0, w, h) {
+    el.style.width = w + 'px';
+    el.style.height = h + 'px';
+    el.style.transform = `matrix(${ux},${uy},${-uy},${ux},${mx + a0 * ux - b0 * uy},${my + a0 * uy + b0 * ux})`;
+  }
+
+  /** The part of a polygon (in fold coordinates) on one side of the fold. */
+  function clipHalf(points, beyond) {
+    const out = [];
+    const inside = (p) => (beyond ? p[0] >= 0 : p[0] <= 0);
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      const q = points[(i + 1) % points.length];
+      if (inside(p)) out.push(p);
+      if (inside(p) !== inside(q)) {
+        const t = p[0] / (p[0] - q[0]);
+        out.push([0, p[1] + t * (q[1] - p[1])]);
+      }
+    }
+    return out;
+  }
+
+  /** Several polygons as one clip-path (their union: none overlap, all wind the same way). */
+  function shapes(list) {
+    const parts = list.filter((p) => p.length >= 3)
+      .map((p) => 'M' + p.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join('L') + 'Z');
+    return parts.length ? `path('${parts.join(' ')}')` : 'polygon(0 0, 0 0, 0 0)';
+  }
+
+  function polygon(points) {
+    if (points.length < 3) return 'polygon(0 0, 0 0, 0 0)';
+    return `polygon(${points.map(([x, y]) => `${x.toFixed(1)}px ${y.toFixed(1)}px`).join(',')})`;
+  }
+
+  /** A jump to somewhere else (Contents, a highlight, a link, Back) fades from the page as it was:
+   *  `go` puts the new place on screen under a copy of the old one, which then fades away. With
+   *  Reduce Motion, or while a turn is being dragged, the page just changes. */
+  function crossFade(go) {
+    if (!S.path || reduceMotion.matches || S.deferred || S.busy) return go();
+    if (S.anim) S.anim.finishNow();
+    const cover = coverScreen();
+    S.cut = true; // the fade is the movement: jumps under it go straight there
+    let out;
+    try { out = go(); } finally { S.cut = false; }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      cover.el.style.transition = 'opacity 220ms ease-out';
+      cover.el.style.opacity = '0';
+      setTimeout(() => { cover.el.remove(); unpaintRanges(cover.ranges); }, 260);
+    }));
+    return out;
+  }
+
+  /** The screen as it is, on paper, fixed over everything: a copy of #content where it is drawn. */
+  function coverScreen() {
+    const cover = document.createElement('div');
+    cover.className = 'mg-cover';
+    cover.setAttribute('aria-hidden', 'true');
+    const rect = content.getBoundingClientRect();
+    const layer = copyLayer(content, contentRanges());
+    if (!paged()) {
+      // In scroll mode #content sits in the page's flow: the copy is pinned where it shows now.
+      Object.assign(layer.el.style, {
+        position: 'absolute', left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px',
+        margin: '0', boxSizing: 'border-box', transform: 'none',
+      });
+    }
+    cover.append(layer.el);
+    document.body.append(cover);
+    paintRanges(layer.ranges);
+    return { el: cover, ranges: layer.ranges };
+  }
+
+  /** A fade: the copy of the page being left, on paper, over the page coming; finishTurn fades both. */
+  function startFade(leaving) {
+    leaving.el.style.zIndex = '3';
+    content.style.zIndex = '1';
+    turnPaper.style.zIndex = '2';
+    turnPaper.style.clipPath = '';
+    turnPaper.style.transition = leaving.el.style.transition = 'none';
+    turnPaper.style.opacity = leaving.el.style.opacity = '1';
+    turnPaper.hidden = false;
+  }
+
+  /** The turn is over: its layers go, and the copy of the old page with its highlights. */
+  function releaseLayers(turn) {
+    signalTurn(false);
+    for (const el of curlLayers) {
+      el.hidden = true;
+      el.style.clipPath = '';
+      el.style.opacity = '';
+      el.style.transition = '';
+    }
+    content.style.clipPath = '';
+    content.style.zIndex = '';
+    turn.leaving.el.remove();
+    unpaintRanges(turn.leaving.ranges);
+    const back = turn.curl && turn.curl.back;
+    if (back) {
+      back.el.remove();
+      unpaintRanges(back.ranges);
+    }
+    curlFlap.classList.remove('mg-spread');
+  }
+
 
   /** A copy of the page on screen, laid over it, to leave while the next document comes in. It keeps
    *  the id so the reader styles apply; it comes after #content, so getElementById still finds the
    *  original. Its highlights are copied too (they are ranges in the original, not marks in the text). */
   function copyVisiblePage() {
-    const copy = content.cloneNode(true);
+    const { el, ranges } = copyLayer(content, contentRanges());
+    return { el, page: S.page, ranges };
+  }
+
+  /** The highlights on #content, as copyLayer takes them. */
+  function contentRanges() {
+    const out = [];
+    if (!highlightsSupported()) return out;
+    for (const a of S.annotations) {
+      const range = S.ranges.get(a.id);
+      if (!range) continue;
+      out.push({ name: 'mg-' + (a.color || 'yellow'), range });
+      if (a.note) out.push({ name: 'mg-note', range });
+    }
+    return out;
+  }
+
+  /** A copy of `src` (#content or a copy of it), drawn where it is, with its highlights' ranges
+   *  mapped into the copy (painted by whoever shows it, see paintRanges). */
+  function copyLayer(src, ranges) {
+    const at = placement(src);
+    const copy = src.cloneNode(true);
     copy.setAttribute('aria-hidden', 'true');
     copy.style.pointerEvents = 'none';
     copy.style.transition = 'none';
-    copy.style.transform = `translate3d(${drawnX()}px,0,0)`;
-    const ranges = [];
-    if (highlightsSupported()) {
-      for (const a of S.annotations) {
-        const r = S.ranges.get(a.id);
-        const mapped = r && mapRange(r, content, copy);
-        if (!mapped) continue;
-        ranges.push({ name: 'mg-' + (a.color || 'yellow'), range: mapped });
-        if (a.note) ranges.push({ name: 'mg-note', range: mapped });
-      }
+    copy.style.clipPath = '';
+    copy.style.transform = `translate3d(${at.tx}px,0,0)`;
+    const mapped = [];
+    for (const { name, range } of ranges) {
+      const r = mapRange(range, src, copy);
+      if (r) mapped.push({ name, range: r });
     }
-    content.after(copy);
-    return { el: copy, page: S.page, ranges };
+    src.after(copy);
+    return Object.assign(at, { el: copy, ranges: mapped });
   }
 
   function mapRange(range, from, to) {
@@ -1087,9 +1536,14 @@
     S.selectionWasActive = hasSelection();
     if (touch) endTouchListeners(touch);
     touch = null;
-    if (!paged() || e.touches.length !== 1 || S.busy) return;
+    if (!paged() || e.touches.length !== 1) return;
+    // A new touch completes the turn still playing. That can take the element under the finger
+    // away, and WebKit then sends no click, so onTouchEnd handles such a tap itself.
+    const interrupted = !!S.anim;
+    if (S.anim) S.anim.finishNow();
+    if (S.busy) return;
     const t = e.touches[0];
-    touch = { x: t.clientX, y: t.clientY, time: Date.now(), dx: 0, active: false, target: e.target };
+    touch = { x: t.clientX, y: t.clientY, time: Date.now(), dx: 0, dy: 0, active: false, target: e.target, interrupted };
     e.target.addEventListener('touchmove', onTouchMove, { passive: false });
     e.target.addEventListener('touchend', onTouchEnd);
     e.target.addEventListener('touchcancel', onTouchCancel);
@@ -1110,6 +1564,9 @@
     if (!touch.active) return;
     e.preventDefault();
     touch.dx = dx;
+    touch.dy = dy;
+    const style = turnStyle();
+    if (style === 'curl' || style === 'fade') { dragTurn(touch, dx, dy, style); return; }
     if (touch.peek) { followAdvance(touch.peek, dx); return; }
     // Pulling past either end brings the neighbour document in under the finger, if there is one.
     const dir = dx < 0 && S.page === S.pageCount - 1 ? 1 : dx > 0 && S.page === 0 ? -1 : 0;
@@ -1123,18 +1580,43 @@
     setTranslate(-S.page * S.stride + (atEdge ? dx * 0.35 : dx), false);
   }
 
+  /** A curl follows the finger from the first move; a fade waits for the finger to let go. The page
+   *  turning is chosen by the first direction of the drag: left turns forward, right turns back. */
+  function dragTurn(t, dx, dy, style) {
+    if (style === 'fade') return;
+    if (!t.turn && !t.peek && !t.stuck) {
+      const dir = dx < 0 ? 1 : -1;
+      const inside = dir > 0 ? S.page < S.pageCount - 1 : S.page > 0;
+      if (inside) t.turn = beginTurn(dir, t.y);
+      else if (neighbour(dir)) t.peek = beginAdvance(dir, t.y);
+      else t.stuck = true; // nothing that way: the page stays, and letting go asks Swift (see onTouchEnd)
+    }
+    const c = (t.turn || t.peek || {}).curl;
+    if (c) drawCurl(c, curlPoint(c, dx, dy));
+  }
+
   function onTouchEnd() {
     if (!touch) return;
-    const { dx, active, time, peek } = touch;
+    const { x, dx, active, time, peek, turn, stuck, y, interrupted } = touch;
     endTouchListeners(touch);
     touch = null;
-    if (!active) return;
+    if (!active) {
+      if (interrupted) tapAfterTurn(x, y);
+      return;
+    }
     S.suppressClick = true;
     setTimeout(() => { S.suppressClick = false; }, 350);
     const fast = Date.now() - time < 300 && Math.abs(dx) > 25;
-    if (peek) {
-      const pull = peek.dir > 0 ? -dx : dx;
-      endAdvance(peek, pull > 60 || (fast && pull > 0), dx);
+    if (turn || peek) {
+      const pull = (turn || peek).dir > 0 ? -dx : dx;
+      const commit = pull > 60 || (fast && pull > 0);
+      if (turn) endTurn(turn, commit, false);
+      else endAdvance(peek, commit, dx);
+      return;
+    }
+    if (stuck || turnStyle() === 'fade') {
+      if (dx < -60 || (fast && dx < 0)) nextPage(y);
+      else if (dx > 60 || (fast && dx > 0)) prevPage(y);
       return;
     }
     if (dx < -60 || (fast && dx < 0)) nextPage();
@@ -1142,12 +1624,24 @@
     else setTranslate(-S.page * S.stride, true);
   }
 
+  /** A tap that landed while a turn was playing: the edges turn on at once, as they would have
+   *  done with the click WebKit drops, and a click that does arrive is ignored. */
+  function tapAfterTurn(x, y) {
+    S.suppressClick = true;
+    setTimeout(() => { S.suppressClick = false; }, 350);
+    S.edgeTaps = []; // this tap has turned already: a dblclick after it adds nothing
+    const at = x / window.innerWidth;
+    if (at < 0.28) prevPage(y);
+    else if (at > 0.72) nextPage(y);
+  }
+
   // The system can take a touch over (an edge gesture, say): the page goes back to where it was.
   function onTouchCancel() {
     if (!touch) return;
     endTouchListeners(touch);
-    if (touch.peek) endAdvance(touch.peek, false, touch.dx);
-    else if (touch.active) setTranslate(-S.page * S.stride, true);
+    if (touch.turn) endTurn(touch.turn, false, false);
+    else if (touch.peek) endAdvance(touch.peek, false, touch.dx);
+    else if (touch.active && turnStyle() !== 'curl' && turnStyle() !== 'fade') setTranslate(-S.page * S.stride, true);
     touch = null;
   }
 
@@ -1604,14 +2098,16 @@
   }
 
   function goToAnnotation(id) {
+    const animate = !S.cut;
+    const behavior = animate ? scrollBehavior() : 'auto';
     const mark = S.marks.get(id);
     if (mark) {
       const rect = firstRect(mark.range);
       if (!rect) return;
-      if (paged()) goToPage(pageOfX(rect.left), true);
+      if (paged()) goToPage(pageOfX(rect.left), animate);
       else {
-        window.scrollTo({ top: window.scrollY + rect.top - readerTop() - 4, behavior: scrollBehavior() });
-        setTimeout(updatePosition, 400);
+        window.scrollTo({ top: window.scrollY + rect.top - readerTop() - 4, behavior });
+        setTimeout(updatePosition, animate ? 400 : 0);
       }
       return;
     }
@@ -1619,9 +2115,9 @@
     if (!r) return;
     const rect = r.getClientRects()[0];
     if (!rect) return;
-    if (paged()) goToPage(pageOfX(rect.left), true);
-    else window.scrollTo({ top: window.scrollY + rect.top - window.innerHeight * 0.3, behavior: scrollBehavior() });
-    setTimeout(updatePosition, 400);
+    if (paged()) goToPage(pageOfX(rect.left), animate);
+    else window.scrollTo({ top: window.scrollY + rect.top - window.innerHeight * 0.3, behavior });
+    setTimeout(updatePosition, animate ? 400 : 0);
   }
 
   // ------------------------------------------------------------------- taps
@@ -1688,17 +2184,30 @@
 
     if (paged()) {
       const x = e.clientX / window.innerWidth;
-      if (x < 0.28) { prevPage(); return; }
-      if (x > 0.72) { nextPage(); return; }
+      const dir = x < 0.28 ? -1 : x > 0.72 ? 1 : 0;
+      if (dir) {
+        S.edgeTaps = S.edgeTaps.filter((t) => e.timeStamp - t.at < 600).concat({ at: e.timeStamp, dir });
+        if (dir > 0) nextPage(e.clientY); else prevPage(e.clientY);
+        return;
+      }
     }
     // Tapping the title block opens Document info (where its fields are shown or hidden).
     if (e.target.closest('.mg-titleblock')) { post('meta'); return; }
     post('tap');
   });
 
+  // Two quick taps reach the page as one click and a dblclick: the first tap's click never comes.
+  // The dblclick turns the page that click would have turned, unless both clicks did arrive.
+  document.addEventListener('dblclick', (e) => {
+    const recent = S.edgeTaps.filter((t) => e.timeStamp - t.at < 600);
+    S.edgeTaps = [];
+    if (recent.length !== 1) return;
+    if (recent[0].dir > 0) nextPage(e.clientY); else prevPage(e.clientY);
+  });
+
   endcard.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (!advance(1)) post('edge', { dir: 'next' });
+    if (!crossFade(() => advance(1))) post('edge', { dir: 'next' });
   });
 
   function expand(el) {
@@ -1708,7 +2217,15 @@
       : target.matches('img') ? 'image' : 'math';
     const clone = target.cloneNode(true);
     clone.classList.remove('mg-collapsed');
-    post('expand', { kind, html: clone.outerHTML, line: Number(target.dataset.line || lineOfNode(target)) });
+    // Where it is on screen, for the viewer to grow out of.
+    const r = target.getBoundingClientRect();
+    const x = Math.max(0, r.left);
+    const y = Math.max(0, r.top);
+    post('expand', {
+      kind, html: clone.outerHTML, line: Number(target.dataset.line || lineOfNode(target)),
+      x, y, width: Math.min(window.innerWidth, r.right) - x, height: Math.min(window.innerHeight, r.bottom) - y,
+      screen: window.innerWidth,
+    });
   }
 
   // -------------------------------------------------------- footnote popover
@@ -1817,7 +2334,7 @@
     setFolder,
     setNeighbours,
     setInsets,
-    render,
+    render: (p) => crossFade(() => render(p)),
     applySettings,
     setAnnotations,
     captureSelection,
@@ -1829,10 +2346,12 @@
     findAt,
     findStep,
     clearFind,
-    goToLine,
-    goToFragment,
-    goToAnnotation,
-    goToPosition: (p) => restorePosition(p),
+    goToLine: (line) => crossFade(() => goToLine(line)),
+    goToStart: () => crossFade(() => goToStart()),
+    goToFragment: (id) => crossFade(() => goToFragment(id)),
+    goToAnnotation: (id) => crossFade(() => goToAnnotation(id)),
+    goToProgress: (f) => crossFade(() => goToProgress(f)),
+    goToPosition: (p) => crossFade(() => restorePosition(p)),
     turnPage,
     showFragment,
     setFit,

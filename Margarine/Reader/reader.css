@@ -150,6 +150,8 @@ body {
 :root[data-justify='1']:not([data-ragged='1']) #content p,
 :root[data-justify='1']:not([data-ragged='1']) #content li {
   text-align: justify;
+  /* `pretty` moves words down that would have fitted, and justifying then stretches the gaps. */
+  text-wrap: wrap;
   hyphens: auto;
   -webkit-hyphens: auto;
   hyphenate-limit-chars: 6 3 3;
@@ -223,7 +225,7 @@ body {
 }
 #endcard[hidden] { display: none; }
 #endcard::before {
-  content: 'Read next  ›  ' attr(data-label);
+  content: attr(data-label);
   display: block;
   padding: 18px 20px;
   border-radius: 14px;
@@ -325,6 +327,19 @@ body {
 }
 :root[data-mode='fragment'] pre.mg-code { overflow: visible; }
 :root[data-mode='fragment'] img { max-width: none; width: 100%; }
+/* A picture is shown whole, in the middle of the screen; pinch to look closer. */
+:root[data-mode='fragment'][data-kind='image'] #content {
+  width: 100%;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+:root[data-mode='fragment'][data-kind='image'] #content > * { margin-top: 0; margin-bottom: 0; }
+:root[data-mode='fragment'][data-kind='image'] img {
+  max-height: calc(100vh - var(--sat) - var(--sab) - 88px);
+  object-fit: contain;
+}
 
 /* Fit to width: the block keeps to the screen. Cells wrap between words and code lines wrap; what
    still can't fit is scaled down by fitFragment in reader.js. */
@@ -541,7 +556,6 @@ details.mg-callout > summary { cursor: pointer; padding-bottom: 0.5em; }
   font-family: -apple-system, system-ui, sans-serif;
 }
 .mg-endpage-title { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.4; }
-.mg-endpage-note { margin: 0; color: var(--muted); font-size: 14px; }
 .mg-endpage-next {
   display: flex;
   flex-direction: column;
@@ -669,4 +683,88 @@ details.mg-callout > summary { cursor: pointer; padding-bottom: 0.5em; }
   background: none;
   color: var(--accent);
   font: 600 14px -apple-system, system-ui, sans-serif;
+}
+
+/* --------------------------------------------------------------- page turns
+   Drawn by reader.js (see drawCurl): paper under the part of the turning page still lying flat,
+   the turned-over flap showing the back of the paper, and the shadow it casts past the fold. */
+:root { --paper-back: color-mix(in srgb, var(--bg) 93%, #000); }
+:root[data-theme='dark'], :root[data-theme='black'] { --paper-back: color-mix(in srgb, var(--bg) 90%, #fff); }
+
+.mg-turn-paper {
+  position: absolute;
+  inset: 0;
+  background: var(--bg);
+  pointer-events: none;
+}
+
+.mg-curl-shade,
+.mg-curl-flap,
+.mg-curl-gloss {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+  will-change: transform, clip-path;
+}
+
+/* The fold is the box's left edge: darkest there, gone a little way onto the page beneath. */
+.mg-curl-shade {
+  z-index: 4;
+  background: linear-gradient(to right, rgba(0, 0, 0, 0.26), rgba(0, 0, 0, 0.08) 40%, rgba(0, 0, 0, 0));
+}
+
+/* The fold is the box's right edge. The paper rounds over it: shaded right at the fold, a soft
+   highlight where it turns towards the light, then the plain back of the page. */
+.mg-curl-flap {
+  z-index: 5;
+  background:
+    linear-gradient(to left,
+      rgba(0, 0, 0, 0.16) 0,
+      rgba(0, 0, 0, 0.03) 7%,
+      rgba(255, 255, 255, 0.16) 18%,
+      rgba(255, 255, 255, 0) 42%,
+      rgba(0, 0, 0, 0.04) 100%),
+    var(--paper-back);
+}
+
+/* In a two-page spread the back of the page is the next left-hand page: plain page colour, with its
+   text laid on it (z-index 6, set in reader.js) and the same light over both (the gloss), which
+   fades as the page lands. */
+.mg-curl-flap.mg-spread { background: var(--bg); }
+
+.mg-curl-gloss {
+  z-index: 7;
+  background:
+    linear-gradient(to left,
+      rgba(0, 0, 0, 0.16) 0,
+      rgba(0, 0, 0, 0.03) 7%,
+      rgba(255, 255, 255, 0.16) 18%,
+      rgba(255, 255, 255, 0) 42%,
+      rgba(0, 0, 0, 0.04) 100%);
+}
+
+/* ------------------------------------------------------- jumps and openers */
+
+/* A jump fades from the page as it was (reader.js crossFade): a copy of it on paper, over everything. */
+.mg-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  overflow: hidden;
+  background: var(--bg);
+  pointer-events: none;
+}
+
+/* A chapter opening, as in a printed book: the heading lower on its page, the first line of the text
+   after it in small caps. */
+:root[data-mode='paged'] #content > .mg-opener { margin-top: calc(var(--col-h) * 0.14); }
+:root[data-mode='scroll'] #content > .mg-opener { margin-top: 1.6em; }
+#content > .mg-opener { margin-bottom: 1.1em; }
+/* It opens the chapter, so it starts flush even after a picture. */
+:root[data-indent='1'] #content > p.mg-opener-lead { text-indent: 0; }
+#content > .mg-opener-lead::first-line {
+  font-variant-caps: small-caps;
+  letter-spacing: 0.03em;
 }

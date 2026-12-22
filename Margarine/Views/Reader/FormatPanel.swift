@@ -42,6 +42,64 @@ struct ThemePicker: View {
     }
 }
 
+/// The ready-made styles as small pages, each set in its own font on its own paper.
+struct StylePicker: View {
+    @Environment(SettingsStore.self) private var store
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(ReadingStyle.all) { style in
+                StyleCard(style: style, selected: store.settings.style == style) {
+                    store.settings.apply(style)
+                }
+            }
+        }
+        .sensoryFeedback(.selection, trigger: store.settings.style?.id)
+    }
+}
+
+private struct StyleCard: View {
+    let style: ReadingStyle
+    let selected: Bool
+    let action: () -> Void
+
+    /// Original follows the system, so its page is half light and half dark, as Auto's swatch is.
+    private var paper: AnyShapeStyle {
+        style.theme == .system
+            ? AnyShapeStyle(LinearGradient(colors: [ReaderSettings.Theme.light.background, ReaderSettings.Theme.dark.background],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing))
+            : AnyShapeStyle(style.theme.background)
+    }
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(paper)
+                    .frame(height: 52)
+                    .overlay {
+                        Text("Aa")
+                            .font(style.font.preview(size: 20))
+                            .foregroundStyle(style.theme == .system ? Color.primary : style.theme.foreground)
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.3), lineWidth: selected ? 2.5 : 1))
+                Text(style.label)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .foregroundStyle(selected ? Color.primary : Color.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(style.label) style")
+        .accessibilityHint("Sets the colours, font and spacing")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 /// Every reading option, as a form. Used from Settings.
 struct ReadingOptionsForm: View {
     @Environment(SettingsStore.self) private var store
@@ -49,7 +107,10 @@ struct ReadingOptionsForm: View {
     var body: some View {
         @Bindable var store = store
         Form {
-            Section("Theme") {
+            Section("Style") {
+                StylePicker().padding(.vertical, 4)
+            }
+            Section("Colours") {
                 ThemePicker(theme: $store.settings.theme, font: store.settings.previewFont(size: 15, weight: .medium))
                     .padding(.vertical, 4)
             }
@@ -102,7 +163,11 @@ private struct ReadingLayoutRows: View {
             }
             .pickerStyle(.segmented)
             if store.settings.mode == .paged {
+                Picker("Page turn", selection: $store.settings.pageTurn) {
+                    ForEach(ReaderSettings.PageTurn.allCases) { Text($0.label).tag($0) }
+                }
                 Toggle("Two pages on wide screens", isOn: $store.settings.spread)
+                Toggle("End page after each document", isOn: $store.settings.endPages)
             }
             VStack(alignment: .leading) {
                 LabeledContent("Line spacing", value: String(format: "%.2f", store.settings.lineHeight))
@@ -221,10 +286,14 @@ struct FormatPanel: View {
                         .accessibilityLabel("Font: \(store.settings.fontLabel)")
                     }
 
-                    ThemePicker(theme: $store.settings.theme, font: store.settings.previewFont(size: 15, weight: .medium))
-                        .padding(.vertical, 2)
+                    StylePicker().padding(.vertical, 2)
                 }
                 .listRowSeparator(.hidden)
+
+                Section("Colours") {
+                    ThemePicker(theme: $store.settings.theme, font: store.settings.previewFont(size: 15, weight: .medium))
+                        .padding(.vertical, 4)
+                }
 
                 if let flavour {
                     Section {
